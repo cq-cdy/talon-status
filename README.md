@@ -1,241 +1,295 @@
-<div align="center">
-
 # talon-status
 
-**面向大型 C++ 工程的可移植、契约驱动错误处理基础库**
-
 [![C++ contracts](https://github.com/cq-cdy/talon-status/actions/workflows/ci.yml/badge.svg)](https://github.com/cq-cdy/talon-status/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.1.0-informational.svg)](CMakeLists.txt)
+[![C++](https://img.shields.io/badge/C%2B%2B-11%20to%2023-00599C.svg)](docs/compatibility.md)
+[![Header only](https://img.shields.io/badge/library-header--only-success.svg)](include/talon)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![C++](https://img.shields.io/badge/C%2B%2B-11%20to%2023-00599C.svg?logo=c%2B%2B)](docs/compatibility.md)
-[![CMake](https://img.shields.io/badge/CMake-3.16%2B-064F8C.svg?logo=cmake)](CMakeLists.txt)
-[![Library](https://img.shields.io/badge/library-header--only-success.svg)](include/talon)
 
-`Status` · `StatusOr<T>` · Error propagation macros · Optional Abseil interoperability
+`talon-status` 是一个只需头文件的 C++ 错误处理库。只关心操作是否成功时返回 `talon::Status`，成功后还需要一个值时返回 `talon::StatusOr<T>`。三个可选的宏负责提前返回错误、提取值或跳过失败的循环项。
 
-</div>
+**最低要求为 C++11 且开启异常。** 核心库只依赖标准库，无需链接额外二进制文件。C++11 至 C++23 使用同一套内联存储，不依赖 `std::expected`。Abseil 互操作、短宏、测试、示例和基准均需显式启用。
 
-`talon-status` 提供 `talon::Status`、`talon::StatusOr<T>` 以及一组经过严格约束的错误传播宏。
+[快速试跑](#快速试跑) · [安装与接入](#安装与接入) · [使用示例](#使用示例) · [测试环境与结果](#测试环境与结果) · [性能实测](#性能实测) · [复现测试](#复现测试)
 
-它解决的不只是“如何返回一个错误”，还包括长期工程治理中的几个核心问题：错误语义是否统一，失败路径是否容易审查，资源所有权是否明确，不同语言标准和基础设施能否采用同一套接口，以及公共工具是否会给宿主工程引入隐式依赖、全局构建选项或不可控的控制流。
+## 快速试跑
 
-项目借鉴 Google/Abseil 的工程经验，同时维护独立、明确的接口契约。核心库不依赖 Abseil，不承诺与 Abseil 的源码或 ABI 完全兼容；已经使用 Abseil 的项目可以显式启用互操作层。
+在装有 Git 和 C++ 编译器的 Linux 或 macOS 终端执行以下命令，无需安装 CMake。
 
-## 工程定位
-
-在大型代码库中，错误处理同时影响接口设计、代码审查、可观测性边界、资源生命周期和跨模块协作。`talon-status` 将这些约束收敛为一套可复用规则：
-
-- 业务函数通过标准错误码和自有消息表达失败，调用者无需解析日志文本或依赖异常类型推断语义。
-- `StatusOr<T>` 把“有效值”和“错误状态”约束为互斥状态，适合工厂、解析、查找、RPC 边界和多阶段流水线。
-- 传播宏让正常路径保持线性，减少重复的样板判断，同时保留清晰、可预测的 return/continue 语义。
-- 宏只负责值提取与控制流，不记录日志、不重试、不吞掉异常，也不植入业务策略。日志归属、重试策略和错误包装仍由调用层决定。
-- C++11 到 C++23 使用同一个内联存储实现，语言模式不再决定结果的存储方式。
-- CMake 目标只传播使用库所必需的要求。严格警告、sanitizer、覆盖率和测试设置不会污染消费端。
-
-这使错误处理成为可评审、可测试的接口协议，而不是散落在调用链中的约定俗成。对数百层调用关系、跨团队组件和多平台产品线而言，这种一致性通常比增加更多宏更有价值。
-
-## 核心能力
-
-- 完整的 17 个标准 `StatusCode`，以及 `OkStatus()` 和常用错误工厂。
-- 拥有错误消息的 `Status`，支持字符串、数值和可流输出的自定义类型安全拼接。
-- 单模板参数 `StatusOr<T>`，支持移动专用、不可默认构造和受限复制/移动类型。
-- 独立的前向声明头，可在只声明接口的公共头中避免引入结果实现和消息格式化。
-- `TALON_ASSIGN_OR_RETURN`、`TALON_RETURN_IF_ERROR`、`TALON_CONTINUE_IF_ERROR`。
-- 独立头文件启用的 `ASSIGN_OR_RETURN`、`RETURN_IF_ERROR`、`CONTINUE_IF_ERROR` 短名称。
-- 可选的真实 Abseil 状态、结果和宏错误传播互操作。
-- 安装导出、`find_package`、`add_subdirectory`、消费端测试和跨平台 CI 配置。
-- 无外部测试框架依赖的生命周期、异常、控制流、长调用链及预期编译失败测试。
-
-## 快速示例
-
-```cpp
-#include <vector>
-
-#include "talon/status_macros_short.h"
-
-struct Value {
-  int size;
-};
-
-talon::StatusOr<Value> MakeValue(int size) {
-  if (size < 0) {
-    return talon::InvalidArgumentError(
-        "invalid size: ", size, ", expected: nonnegative");
-  }
-  return Value{size};
-}
-
-talon::Status Validate(const Value& value) {
-  return value.size == 0 ? talon::FailedPreconditionError("empty value")
-                         : talon::OkStatus();
-}
-
-talon::StatusOr<Value> BuildValue(int size) {
-  Value value{1};
-  ASSIGN_OR_RETURN(value, MakeValue(size));
-  ASSIGN_OR_RETURN(Value checked, MakeValue(value.size));
-  RETURN_IF_ERROR(Validate(checked));
-  return checked;
-}
-
-void Process(const std::vector<int>& sizes) {
-  for (int size : sizes) {
-    CONTINUE_IF_ERROR(BuildValue(size));
-    // 只处理成功项；失败是该宏明确选择的丢弃策略。
-  }
-}
+```sh
+git clone --depth 1 https://github.com/cq-cdy/talon-status.git
+cd talon-status
+mkdir -p build-quick
+c++ -std=c++11 -O2 -Iinclude examples/basic.cc -o build-quick/basic
+./build-quick/basic
 ```
 
-完整程序见 [examples/basic.cc](examples/basic.cc)。生产代码建议优先使用带 `TALON_` 前缀的正式宏；短名称只由 `talon/status_macros_short.h` 启用，发现已有同名宏时会给出编译错误，不会静默覆盖。
+[示例程序](examples/basic.cc)创建一个值，并跳过批处理中编号为 `-1` 的失败项。终端会显示以下三行。
 
-## 宏的工程契约
-
-| 宏 | 成功路径 | 失败路径 | 主要用途 |
-|---|---|---|---|
-| `TALON_ASSIGN_OR_RETURN(lhs, expr)` | 从结果中提取值并初始化或赋值 `lhs` | 从当前函数返回错误 | 产生后续步骤需要的值 |
-| `TALON_RETURN_IF_ERROR(expr)` | 继续执行，若输入是结果则丢弃其值 | 从当前函数返回错误 | 验证、提交和只关心成败的调用 |
-| `TALON_CONTINUE_IF_ERROR(expr)` | 继续当前迭代的后续语句 | 跳过当前迭代 | 显式允许单项失败的批处理 |
-
-三个宏都保证 `expr` 恰好求值一次。`ASSIGN_OR_RETURN` 只有成功时才求值复杂左值；`RETURN_IF_ERROR` 会在来源临时对象仍存活时取得自有错误状态；`CONTINUE_IF_ERROR` 的 `continue` 作用于最近一层用户循环。
-
-为了让声明形式的变量在调用后继续可见，`ASSIGN_OR_RETURN` 有意展开为多条语句，必须放在带花括号的作用域中：
-
-```cpp
-if (enabled) {
-  TALON_ASSIGN_OR_RETURN(Value value, MakeValue(8));
-  Use(value);
-}
+```text
+Built value: 42
+Processed: 1
+Processed: 3
 ```
 
-包含预处理器逗号的左侧参数需要整体加括号：
+## 安装与接入
 
-```cpp
-TALON_ASSIGN_OR_RETURN((std::pair<int, int> value), MakePair());
+| 需求 | 推荐方式 | 应用依赖 |
+|---|---|---|
+| 只拷贝库文件，使用自有构建系统 | [直接包含头文件](#直接包含头文件) | 将 `include/` 加入搜索路径 |
+| 多个项目共享一个安装前缀 | [CMake 安装包](#cmake-安装包) | `find_package` 和 `talon::status` |
+| 依赖源码已放入工程 | [源码子目录](#源码子目录) | `add_subdirectory` 和 `talon::status` |
+| 配置时自动拉取固定版本 | [FetchContent](#fetchcontent) | `FetchContent_MakeAvailable` 和 `talon::status` |
+
+### 直接包含头文件
+
+将完整的 `include/talon/` 复制到项目的头文件目录，保留 `internal/` 和 [LICENSE](LICENSE)。例如复制后文件位于 `third_party/include/talon/status.h`，编译时使用 `-Ithird_party/include`。使用宏的 MSVC 源文件需要合规预处理器 `/Zc:preprocessor`，通过 CMake 目标接入时会自动传递这个选项。
+
+### CMake 安装包
+
+使用 CMake 3.16 或更新版本。在上面克隆的仓库根目录执行下列命令，安装到项目内的独立目录，不需要管理员权限。
+
+```sh
+cmake -S . -B build-install -DCMAKE_INSTALL_PREFIX="$PWD/install"
+cmake --install build-install
 ```
 
-宏作用域、引用寿命、`if/else`、`switch`、lambda、同一行调用和 ODR 边界详见 [公共接口与安全契约](docs/contracts.md)。
+默认安装只包含 **11 个头文件、3 个 CMake 包文件和许可证**。默认配置注册零项测试，不下载测试框架，也不查找 Abseil。只需向下游分发安装目录即可。
 
-## 按需接入
+在仓库旁新建 `talon-demo/`，把[完整示例](#使用示例)保存为 `talon-demo/main.cc`，再创建 `talon-demo/CMakeLists.txt`。
 
-核心库只需 C++11 或更新版本和异常支持。按使用场景选择一个头文件即可：
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(talon_demo LANGUAGES CXX)
 
-| 需要的功能 | 包含的头文件 |
-|---|---|
-| 只声明函数签名、指针或引用 | `talon/status_fwd.h` |
-| 状态码、Status、错误工厂 | `talon/status.h` |
-| 上述功能及 StatusOr | `talon/status_or.h` |
-| 上述类型及带前缀的传播宏 | `talon/status_macros.h` |
-| 额外启用三个短宏 | `talon/status_macros_short.h` |
-| Abseil 转换及带前缀的传播宏 | `talon/absl_adapter.h` |
+find_package(talon-status CONFIG REQUIRED)
+add_executable(app main.cc)
+target_link_libraries(app PRIVATE talon::status)
+```
 
-例如，服务接口头只需包含 `talon/status_fwd.h` 即可声明 `talon::StatusOr<int> ReadId();`。实现和按值调用该函数的文件需包含完整类型定义。直接使用头文件时，将整个 `include/talon/` 放入项目的头文件搜索目录，保留 `internal/` 和许可证。使用宏的 MSVC 源文件需开启 `/Zc:preprocessor`。
+继续在 `talon-status/` 根目录执行。以下命令使用单配置生成器。
+
+```sh
+cmake -S ../talon-demo -B ../talon-demo/build -DCMAKE_PREFIX_PATH="$PWD/install"
+cmake --build ../talon-demo/build --parallel 4
+../talon-demo/build/app
+```
 
 ### 源码子目录
 
-使用 CMake 3.16+ 时，可让使用方只依赖一个目标：
+若已将库放到 `third_party/talon-status/`，保留上例的 `cmake_minimum_required` 和 `project`，将其余三行替换为以下内容。
 
 ```cmake
 add_subdirectory(third_party/talon-status)
+add_executable(app main.cc)
 target_link_libraries(app PRIVATE talon::status)
 ```
 
-默认只需仓库的 `CMakeLists.txt` 和 `include/` 即可构建。父工程的 `BUILD_TESTING=ON` 不会开启 Talon 测试。通过 `add_subdirectory` 或 `FetchContent` 引入时，默认不向宿主注册安装文件。若宿主要一起安装或导出依赖 Talon 的目标，请在引入完整仓库前设置 `set(TALON_STATUS_INSTALL ON)`。克隆仓库仍会下载版本控制中的测试文件，需要精简分发时可使用下面的安装包。
+默认子目录接入只需库的 `CMakeLists.txt` 和 `include/`。宿主的 `BUILD_TESTING=ON` 不会启用 Talon 测试。子目录默认不注册安装规则。如需随宿主一起安装，在引入完整源码前设置 `set(TALON_STATUS_INSTALL ON)`。
 
-### 安装包
+### FetchContent
 
-```sh
-cmake -S . -B build-core
-cmake --install build-core --prefix "$PWD/install"
-```
-
-安装内容仅含头文件、许可证和 CMake 包文件。将安装前缀加入消费工程的 `CMAKE_PREFIX_PATH` 后使用：
+也可以保留安装包示例的前两行，将其余三行替换为下方代码。这里固定到本页测试所用的[源码提交](https://github.com/cq-cdy/talon-status/commit/fb0288c400ce31e2f9d00d02146e2d57290fd07a)。首次配置需要 Git 和网络。拉取源码会下载仓库中的测试文件，默认不会编译它们。需要精简分发时优先使用安装包。
 
 ```cmake
-find_package(talon-status 0.1 CONFIG REQUIRED)
+include(FetchContent)
+FetchContent_Declare(
+  talon_status
+  GIT_REPOSITORY https://github.com/cq-cdy/talon-status.git
+  GIT_TAG fb0288c400ce31e2f9d00d02146e2d57290fd07a
+)
+FetchContent_MakeAvailable(talon_status)
+add_executable(app main.cc)
 target_link_libraries(app PRIVATE talon::status)
 ```
 
-**从旧版升级时请清理原有构建缓存，重编所有交换结果对象的模块。** 存储布局已有变化，旧的后端选择开关已移除。详细迁移说明见[兼容性说明](docs/compatibility.md)。
+以上三个 CMake 例子均假设 `app` 自己使用 Talon。如果公开头文件暴露了 Talon 类型，库目标通常应使用 `PUBLIC`，纯头文件目标使用 `INTERFACE`，让下游也能获得头文件搜索路径和最低语言标准。
 
-## 构建与测试
+## 使用示例
 
-库自身的测试、示例和微基准均须显式开启。以下示例使用 C++23，要求 CMake 3.20+。将语言标准改为 11、14、17 或 20 即可验证相应模式。
-
-```sh
-cmake -S . -B build \
-  -DCMAKE_CXX_COMPILER=g++-12 \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DTALON_STATUS_CXX_STANDARD=23 \
-  -DTALON_STATUS_BUILD_TESTS=ON \
-  -DTALON_STATUS_BUILD_EXAMPLES=ON \
-  -DTALON_STATUS_STRICT_WARNINGS=ON
-cmake --build build --parallel 4
-ctest --test-dir build --output-on-failure --parallel 4
-```
-
-## 可选 Abseil 互操作
-
-适配层位于 `talon/absl_adapter.h`，只在使用者显式包含并链接适配目标时引入真实 Abseil：
-
-```cmake
-find_package(talon-status 0.1 CONFIG REQUIRED COMPONENTS absl)
-target_link_libraries(app PRIVATE talon::status_absl)
-```
+下面是完整的 `main.cc`。函数先判断条目数是否合法，再检查容量上限。调用者可以读取成功值，也可以按错误码处理失败。
 
 ```cpp
-#include "talon/absl_adapter.h"
+#include <iostream>
 
-absl::StatusOr<int> ConsumeTalon() {
-  TALON_ASSIGN_OR_RETURN(int value, talon::StatusOr<int>(42));
-  TALON_RETURN_IF_ERROR(talon::OkStatus());
-  return value;
+#include "talon/status_macros.h"
+
+talon::StatusOr<int> PositiveCount(int count) {
+  if (count <= 0) {
+    return talon::InvalidArgumentError("count must be positive, got ", count);
+  }
+  return count;
+}
+
+talon::Status CheckCapacity(int count) {
+  if (count > 1024) return talon::OutOfRangeError("count exceeds 1024");
+  return talon::OkStatus();
+}
+
+talon::StatusOr<int> BatchBytes(int count) {
+  TALON_ASSIGN_OR_RETURN(int n, PositiveCount(count));
+  TALON_RETURN_IF_ERROR(CheckCapacity(n));
+  return n * 4;
+}
+
+int main() {
+  const int counts[] = {8, 0, 1025};
+  for (int count : counts) {
+    auto result = BatchBytes(count);
+    if (result.ok()) {
+      std::cout << *result << " bytes\n";
+    } else {
+      std::cout << result.status() << '\n';
+    }
+  }
 }
 ```
 
-源码集成时，在引入前设置 `set(TALON_STATUS_WITH_ABSL ON)`。如果父项目已提供 `absl::status` 和 `absl::statusor`，则直接复用这两个目标。安装包还支持 `OPTIONAL_COMPONENTS absl`，此时通过 `if(TARGET talon::status_absl)` 判断组件是否可用。
-
-跨体系转换保留标准错误码和完整消息。同体系 Abseil 错误传播保留 payload；跨 Talon/Abseil 边界时 payload 不保留，因为 Talon 核心没有 payload 存储。Abseil 必须与消费端使用兼容的编译器、语言标准、标准库和 ABI 配置。
-
-## 质量保障
-
-测试覆盖正常路径和错误路径之外的工程边界，包括：
-
-- 值/错误状态切换、构造与赋值异常、分配失败、超对齐、静态析构和资源计数。
-- 容器扩容、4,096 步状态切换对照、别名赋值、多线程首次访问共享 OK 和并发只读。
-- 移动专用、不可默认构造、不可移动及受限特殊成员类型。
-- 宏单次求值、左值副作用、提前返回、所有循环形式、嵌套循环、`if/else`、`switch`、lambda、模板和逗号参数。
-- 常规混合调用链逐层注入入口错误、出口错误和异常。额外压测覆盖 65,536 个逻辑节点、百万步连续传递、完美转发与移动异常、32 线程并发和基于状态模型的模糊测试。运行方法、栈预算与已知限制见[压测说明](docs/stress.md)。
-- Talon/Abseil 状态与结果的交叉输入、交叉返回、移动值和 payload 边界。
-- 预期编译失败、公共头自包含、多翻译单元、安装后外部消费、严格警告、ASan/UBSan 和覆盖率。
-
-GitHub Actions 和 GitLab CI 配置覆盖 GCC、Clang、AppleClang 和 MSVC。CI 文件代表维护矩阵；具体平台是否通过应以对应提交的真实流水线结果为准。
-
-## 性能原则
-
-错误处理基础库位于大量调用路径上，因此性能优化必须以契约等价和可复现测量为前提。常用字符串和整数消息采用无第三方依赖的直接拼接路径；自定义流输出、格式操纵器和浮点参数继续使用完整流语义。结果基准由独立翻译单元消费，避免编译器消除被测构造。
-
-成功路径只构造值，错误路径只构造状态。两者的内联空间独立保留，允许从原错误消息直接构造值，并在构造失败时保留原错误。编译耗时、结果对象尺寸、运行基准和复现命令见[性能设计与基准](docs/performance.md)。
-
-## 项目结构
+运行后会看到一个成功值和两种不同的错误。
 
 ```text
-include/talon/       公共类型、宏、内联存储和可选适配层
-tests/               单元、长调用链、诊断、头文件和消费端测试
-benchmarks/          无外部依赖的微基准
-examples/            可编译、可运行的接口示例
-cmake/               包导出及编译/配置/消费测试驱动
-docs/                API 契约、兼容性和性能说明
-.github/workflows/   GitHub Actions
-.gitlab-ci.yml       GitLab CI
+32 bytes
+INVALID_ARGUMENT: count must be positive, got 0
+OUT_OF_RANGE: count exceeds 1024
 ```
 
-## 文档
+### 按需选择头文件
 
-- [公共接口与安全契约](docs/contracts.md)
-- [构建选项与兼容范围](docs/compatibility.md)
-- [性能设计与基准](docs/performance.md)
-- [第三方来源与授权](THIRD_PARTY.md)
+| 头文件 | 功能 |
+|---|---|
+| `talon/status_fwd.h` | 只声明函数签名、指针或引用，无标准库头依赖 |
+| `talon/status.h` | 17 个状态码、`Status`、`OkStatus()` 和错误工厂 |
+| `talon/status_or.h` | 上述类型及 `StatusOr<T>`、`talon::in_place`、`BadStatusOrAccess` |
+| `talon/status_macros.h` | 状态类型和三个带 `TALON_` 前缀的宏 |
+| `talon/status_macros_short.h` | 额外启用去掉前缀的短宏，遇到同名宏时报错 |
+| `talon/absl_adapter.h` | Abseil 显式转换和跨库错误传播 |
+
+公共头只声明 `talon::StatusOr<int> ReadId();` 时可使用前向声明头。定义函数、按值调用或访问结果成员的文件需要完整类型。
+
+### 错误传播与对象寿命
+
+| 宏 | 成功时 | 失败时 |
+|---|---|---|
+| `TALON_ASSIGN_OR_RETURN(lhs, expr)` | 提取值，声明或赋值给 `lhs` | 返回错误，不求值 `lhs` |
+| `TALON_RETURN_IF_ERROR(expr)` | 继续执行，不移动成功结果中的值 | 从当前函数返回错误 |
+| `TALON_CONTINUE_IF_ERROR(expr)` | 继续当前迭代 | 丢弃错误并跳到最近一层循环的下一次迭代 |
+
+三个宏对 `expr` 都只求值一次。使用时注意以下边界。
+
+- `ASSIGN_OR_RETURN` 展开成多条语句。在条件、循环和 `switch` 分支里使用花括号。含逗号的声明需要整体加括号，例如 `TALON_ASSIGN_OR_RETURN((std::pair<int, int> pair), MakePair());`。
+- 赋值宏按值保存结果。移动专用的左值结果需要显式传入 `std::move(result)`。提取的引用不能逃出结果对象的生命周期。
+- 先检查 `ok()`。失败时 `value()`、`*` 和 `->` 会抛出 `talon::BadStatusOrAccess`。把 OK 状态当作错误传入会抛出 `std::invalid_argument`。成功的指针结果仍可能为空。
+- 同一个对象可并发只读，前提是 `T` 也支持并发只读。写入、移动和析构需要调用方同步。跨模块交换对象时应统一头文件版本、编译器、语言模式和标准库 ABI。
+- 在共享头的 inline 函数或模板中使用宏时，要保证各翻译单元展开一致。需要时统一定义 `TALON_STATUS_USE_LINE_COUNTER=1`，并将每个赋值宏放在不同的行。
+
+更多细节见[公共接口与安全契约](docs/contracts.md)，包括类型约束、临时对象、异常保证和预处理器限制。
+
+### 可选 Abseil 互操作
+
+已安装 Abseil 的项目可显式请求适配组件，并在源文件中包含 `talon/absl_adapter.h`。
+
+```cmake
+find_package(talon-status CONFIG REQUIRED COMPONENTS absl)
+target_link_libraries(app PRIVATE talon::status_absl)
+```
+
+源码集成时，在引入前设置 `set(TALON_STATUS_WITH_ABSL ON)`。如果宿主已提供 `absl::status` 和 `absl::statusor`，会直接复用。安装包还支持 `OPTIONAL_COMPONENTS absl`，可通过 `if(TARGET talon::status_absl)` 判断是否可用。
+
+`ToTalonStatus`、`ToAbslStatus`、`ToTalonStatusOr` 和 `ToAbslStatusOr` 用于显式转换。跨库转换保留标准错误码和完整消息。Abseil 的 payload 仅在同体系传播时保留。
+
+## 测试环境与结果
+
+以下为提交 [`fb0288c`](https://github.com/cq-cdy/talon-status/commit/fb0288c400ce31e2f9d00d02146e2d57290fd07a) 对应源码的本地验证记录。不同配置会重复运行相同用例，各行的计数不能相加作为独立测试数。
+
+| 项目 | 实测环境 |
+|---|---|
+| 主机 | Intel Core i5-13500H，x86_64，WSL2，Ubuntu 22.04.3，Linux 5.15.167.4 |
+| 构建工具 | CMake 3.26.5，Ninja 和 Unix Makefiles |
+| 编译器 | GCC 11.4、12.3、13.4、14.3、15.2，Clang 12.0.1、18.1.8、20.1.8 |
+| 标准库 | libstdc++、libc++ 18/20。GCC 13～15 使用各自版本头及共享运行库 `libstdc++.so.6.0.35` |
+| 语言与优化 | C++11/14/17/20/23，`-O0`、`-Og`、`-O1`、`-O2`、`-O3`、`-Os`、`-Oz` |
+| 额外配置 | LTO、关闭 RTTI、禁用可选复制消除、栈保护、FORTIFY、libstdc++ 调试迭代器和新旧字符串 ABI |
+| Abseil | 20211102.0 配合 C++11，20250127.1 配合 C++17/23 |
+
+| 检查 | 结果和范围 |
+|---|---|
+| CMake / CTest | 26 组配置通过，23 组各 45 项，3 组含 Abseil 各 48 项。Clang 18 动态 libc++ 的 ASan 组使用下文所述的隔离修复 |
+| 安装包直接编译 | 124 组编译配置分别运行递归、连续传递和完美转发，共 372 次通过 |
+| 核心递归 | 每次 4,283 个场景。1,024 个节点以内逐层注入入口错误、出口错误和异常。更深图各抽 32 个位置，最深 65,536 个活跃节点 |
+| 跨库递归 | 每组 14,090 个场景，检查四种入口、消息、payload 和析构平衡 |
+| 转发与所有权 | 65,536 轮，覆盖四种引用类别、数组和函数引用、提前返回、独占资源及异常回滚 |
+| 连续传递 | 5 条各 1,048,576 步的路径，检查 1 MiB 二进制错误消息和首个错误的保留 |
+| 并发与线程检测 | 32 线程共 1,048,576 轮，独立 ThreadSanitizer 检查通过 |
+| 模糊测试 | Clang 20、libFuzzer、ASan 和 UBSan，4 个种子各 250,000 次，未报告断言或检测器错误 |
+| 覆盖率 | GCC 12、C++11、gcov，核心头文件 308/308 个已插桩可执行行命中。未穷尽分支和模板实例 |
+| ARM 模拟 | 交叉 GCC 11.2，Linux QEMU 用户态 ARM32 硬浮点和 AArch64，共 60 项通过 |
+
+124 组直接编译测试按编译器选取 C++11 和一个较新标准。GCC 11 选 C++20，Clang 12 选 C++17，其他选 C++23。Clang 18 分测两种标准库。GCC 11 使用六档优化，其余加入 `-Oz`。并非每个编译器都测试了每个标准和选项的全部组合。
+
+### 已知限制
+
+- **Clang 18 动态 libc++ 与 ASan**。本机原始 libc++abi 的分配函数绑定导致标准异常析构报错，原始组合通过 41/45 项。使用[隔离启动器](tests/toolchain/clang18_libcxx_asan.sh)修复动态绑定后，同一批可执行文件通过 45/45 项。安装 Talon 不会修改系统运行库。
+- **GCC 12 的超深异常展开**。C++17 下七档优化、两种宏计数模式共 14 组使用系统 ASan/UBSan 通过。另测 C++11、行号计数、禁用可选复制消除和 `-O1` 或 `-O2` 同时启用时，65,536 节点仍会超过系统 libasan 的 64 MiB 单次栈清理限制。两组仅在隔离的实验运行库中通过，未计作系统运行库通过。
+- 深链测试单独将主线程栈上限设为 256 MiB。生产线程的栈预算需要单独验证。上述本地结果不覆盖真实 ARM 设备、原生 Windows/MSVC、macOS 或业务生产负载。
+
+工具链诊断和重放命令见[压测说明](docs/stress.md)。远端各平台的最新状态见 [GitHub Actions](https://github.com/cq-cdy/talon-status/actions/workflows/ci.yml)。
+
+## 性能实测
+
+基线为 [`aaf333d`](https://github.com/cq-cdy/talon-status/commit/aaf333da1e5c9f494d5750f52fd0838aeb4e4205)。使用同一台主机、GCC 12.3、libstdc++ 12 和相同工作负载比较。以下数据用于评估接入成本，不代表生产吞吐量或尾延迟。
+
+### 头文件编译耗时
+
+每个翻译单元只含一条 `#include`，固定 CPU 0，预热后独立编译 9 次取中位数。无预编译头、编译缓存或链接步骤。单位为毫秒。
+
+| 头文件 | C++11 基线 | C++11 当前 | C++23 基线 | C++23 当前 |
+|---|---:|---:|---:|---:|
+| `status_fwd.h` | 无 | 7.7 | 无 | 7.7 |
+| `status.h` | 162.8 | 164.1 | 266.7 | 267.0 |
+| `status_or.h` | 202.3 | 165.7 | 342.5 | 269.5 |
+| `status_macros.h` | 200.5 | 167.2 | 338.7 | 271.3 |
+
+`status_or.h` 的独立编译耗时分别下降约 18% 和 21%。如果公共接口只需声明结果类型，优先引入 `status_fwd.h`。实际增量构建收益取决于其他头文件、模板实例化和缓存策略。
+
+### 运行耗时与对象大小
+
+Release 使用 `-O3 -DNDEBUG`，关闭 LTO。每项预热后每轮执行 100,000 次，连续 7 轮取中位数，再取每个版本 6 个进程结果的中位数。结果由另一翻译单元消费，各版本校验和一致。单位为纳秒/操作。
+
+| 工作负载 | C++11 基线 | C++11 当前 | C++23 基线 | C++23 当前 |
+|---|---:|---:|---:|---:|
+| 成功整数结果 | 1.35 | 1.06 | 1.12 | 1.12 |
+| 短文字消息 | 14.79 | 13.77 | 6.87 | 6.90 |
+| 字符串与整数消息 | 48.03 | 46.63 | 32.21 | 28.95 |
+| 4,096 字节消息 | 49.90 | 50.64 | 48.00 | 48.33 |
+| 自定义类型与浮点数 | 327.39 | 322.89 | 317.39 | 319.95 |
+| 64 层成功传播 | 143.97 | 122.07 | 136.99 | 99.31 |
+| 64 层失败传播 | 2,031.88 | 917.09 | 2,031.07 | 910.12 |
+
+64 层失败传播耗时分别下降 54.9% 和 55.2%。部分消息用例略慢，未计算统计置信区间。实现为值和错误分别预留空间，保证从原错误消息构造值时，构造失败仍能保留原错误。该设计也有内存成本。
+
+| 本机 `sizeof`，单位为字节 | C++11 基线 | C++23 基线 | 当前两种模式 |
+|---|---:|---:|---:|
+| `Status` | 40 | 40 | 40 |
+| `StatusOr<int>` | 56 | 48 | 56 |
+| `StatusOr<std::string>` | 80 | 48 | 80 |
+
+大量存储结果对象时请按实际类型评估内存和缓存占用。对象大小不属于 ABI 保证。更多采样细节见[性能报告](docs/performance.md)。
+
+## 复现测试
+
+在仓库根目录运行以下命令。CMake 3.20+ 可配置本例的 C++23 开发目标。使用其他标准时，将 `TALON_STATUS_CXX_STANDARD` 改为 11、14、17 或 20，并为不同配置使用独立构建目录。该选项只影响库自身的测试、示例和基准。
+
+```sh
+cmake -S . -B build-tests -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=g++-12 -DTALON_STATUS_CXX_STANDARD=23 \
+  -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON \
+  -DTALON_STATUS_BUILD_BENCHMARKS=ON -DTALON_STATUS_STRICT_WARNINGS=ON
+cmake --build build-tests --parallel 4
+ctest --test-dir build-tests --parallel 4 --output-on-failure
+./build-tests/talon_status_benchmark 100000 7
+```
+
+上述命令执行一次基准进程。复现表格时需按[基准方法](docs/performance.md)重复采样。常规 CTest 最多运行 257 个递归节点。超深递归、完整转发压测、ASan/UBSan、TSan 和模糊测试的命令见[压测说明](docs/stress.md)和[构建选项](docs/compatibility.md)。
 
 ## 许可证
 
-项目采用 [Apache License 2.0](LICENSE)。
+[Apache License 2.0](LICENSE) · [第三方来源与授权](THIRD_PARTY.md)
