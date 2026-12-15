@@ -6,6 +6,15 @@
 
 C++11 至 C++23 使用同一套随库内联存储。头文件通过 `_MSVC_LANG` 或 `__cplusplus` 判断语言模式。核心目标 `talon::status` 要求至少 C++11，只对 MSVC 的 C++ 编译传递 `/Zc:preprocessor`。宿主自行选择语言标准。直接使用头文件无需 CMake，使用宏的 MSVC 用户需自行开启合规预处理器。
 
+### 从 v0.1.0 升级
+
+替换整套头文件并重新编译全部使用者，避免内联定义混用。重点检查以下调用。
+
+- 将直接传给消息工厂的有符号或无符号字节数组、指针改成显式长度的字符串。定长 `char[N]` 可以直接传入，读取范围止于首个 NUL 或数组末尾。
+- 左值 `message()` 仍借用原字符串。非 const 右值现在移出消息，const 右值复制消息。保存指向 `Status::message` 的成员函数指针时需要指定重载类型。
+- 同时具备文本转换和流插入器的类型应核对实际输出。直接文本构造和工厂都会使用匹配的插入器。只支持非 const 转换的对象可先显式转换为有效文本。
+- 返回 `absl::StatusOr<absl::Status>` 的调用应先检查外层 `ok()`，再按业务需要检查值本身。传播宏和显式适配器现在会保留外层失败。
+
 ### 宿主关闭异常
 
 核心目标不设置 `-fexceptions`、`-fno-exceptions` 或 `/EH`，也不修改标准库的异常设置。项目已有编译策略时无需再做配置。GCC/Clang 示例可直接加 `-fno-exceptions`。MSVC 在关闭编译器展开的同时，应使用与之匹配的标准库设置。项目对独立无异常测试目标使用 `/EHs-c-` 和 `_HAS_EXCEPTIONS=0`，不会传播给应用。
@@ -66,7 +75,7 @@ ctest --test-dir build-noexcept --output-on-failure --parallel 4
 | macOS Intel 与 Apple Silicon / AppleClang + libc++ | C++11/23 | GitHub Actions 构建 x86_64 与 arm64，在运行器原生架构上执行 CTest |
 | Windows VS2022 / MSVC STL | C++17/23 | CI 配置，CMake 选择可用的标准选项 |
 
-GitHub Actions 在 Intel 运行器上构建两种架构并执行原生 x86_64 测试。独立的 `macos-arm64` 任务确认主机为 Apple Silicon，检查二进制架构，再在同一运行器上依次执行 C++11 与 C++23 原生测试。默认使用 `macos-26`，手动触发时可通过 `macos_arm64_runner` 选择 `macos-15`。交叉编译或未获得运行器的任务不算原生测试通过。
+GitHub Actions 在 Intel 运行器上构建两种架构并执行原生 x86_64 测试。C++23 任务还以 `CMAKE_OSX_ARCHITECTURES=arm64;x86_64` 配置嵌套消费工程，通过 `lipo` 核对同一个二进制同时包含两种架构。独立的 `macos-arm64` 任务确认主机为 Apple Silicon，检查二进制架构，再在同一运行器上依次执行 C++11 与 C++23 原生测试。默认使用 `macos-26`，手动触发时可通过 `macos_arm64_runner` 选择 `macos-15`。交叉编译或未获得运行器的任务不算原生测试通过。
 
 Abseil 适配的 CI 配置使用 20250127.1 和 C++17/23。第三方库可能要求更高的语言标准。同版本 Abseil 的 `ABSL_OPTION_USE_STD_STRING_VIEW`、编译模式或标准库配置也可能造成 ABI 差异，应使用匹配的构建配置，并在存在多个安装时指定 `absl_DIR`。
 

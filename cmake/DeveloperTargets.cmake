@@ -140,7 +140,6 @@ if(TALON_STATUS_BUILD_TESTS)
     "-DTALON_CXX_FLAGS_RELWITHDEBINFO=${CMAKE_CXX_FLAGS_RELWITHDEBINFO}"
     "-DTALON_CXX_FLAGS_MINSIZEREL=${CMAKE_CXX_FLAGS_MINSIZEREL}"
     "-DTALON_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
-    "-DTALON_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}"
     "-DTALON_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}"
     "-DTALON_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
     "-DTALON_SYSROOT=${CMAKE_SYSROOT}"
@@ -148,6 +147,14 @@ if(TALON_STATUS_BUILD_TESTS)
     "-DTALON_CXX_STANDARD=${TALON_STATUS_CXX_STANDARD}"
     "-DTALON_ABSL_DIR=${absl_DIR}"
     "-DTALON_CONFIG=$<CONFIG>")
+  # A universal build has a semicolon-separated list. Passing it through
+  # the nested CTest command lists silently drops all but the first arch.
+  if(CMAKE_OSX_ARCHITECTURES)
+    set(talon_arch_cache "${CMAKE_CURRENT_BINARY_DIR}/talon-architectures.cmake")
+    file(GENERATE OUTPUT "${talon_arch_cache}" CONTENT
+      "set(CMAKE_OSX_ARCHITECTURES [==[${CMAKE_OSX_ARCHITECTURES}]==] CACHE STRING \"Talon test architectures\" FORCE)\n")
+    list(APPEND talon_status_nested_args "-DTALON_ARCH_CACHE=${talon_arch_cache}")
+  endif()
   file(GLOB talon_status_compile_fail_sources CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_fail/*.cc")
   foreach(source IN LISTS talon_status_compile_fail_sources)

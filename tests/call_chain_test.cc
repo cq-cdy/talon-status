@@ -40,6 +40,7 @@ struct Context {
   int entry_calls = 0;
   int exit_calls = 0;
   int child_calls = 0;
+  int child_results = 0;
   int completed = 0;
   int frames_created = 0;
   int frames_destroyed = 0;
@@ -235,38 +236,97 @@ talon::Status Inspect(Context& context, int remaining, int level,
                       Pointer* output);
 talon::StatusOr<Pointer> Assemble(Context& context, int remaining, int level);
 
+typedef talon::StatusOr<Pointer> Child;
+
+// With GCC ASan, inlining the return handlers reserves their red zones in
+// each suspended frame. Keep the instrumentation and put those slots only
+// on the active return path. This affects the test fixture alone.
+#if defined(__GNUC__) && defined(__SANITIZE_ADDRESS__)
+#define TALON_CHAIN_NOINLINE __attribute__((noinline))
+#else
+#define TALON_CHAIN_NOINLINE
+#endif
+
+// Count consumption inside the macro argument. A child that throws never
+// produces a result, while a returned error must still be consumed once.
+TALON_CHAIN_NOINLINE Child FinishTransform(Context& context, int level,
+                                           Pointer& result,
+                                           talon::Status&& child) {
+  RETURN_IF_ERROR((++context.child_results, std::move(child)));
+  return Finish(context, level, std::move(result));
+}
+
+TALON_CHAIN_NOINLINE Child FinishFetch(Context& context, int level,
+                                       Child&& child) {
+  const int status = 11;
+  ASSIGN_OR_RETURN(Pointer result, (++context.child_results, std::move(child)));
+  CHECK_EQ(status, 11);
+  return Finish(context, level, std::move(result));
+}
+
+TALON_CHAIN_NOINLINE talon::Status FinishInspect(Context& context, int level,
+                                                 Pointer* output,
+                                                 Child&& child) {
+  Pointer value;
+  ASSIGN_OR_RETURN(AssignmentTarget(context, value),
+                   (++context.child_results, std::move(child)));
+  RETURN_IF_ERROR(Complete(context, level, *value));
+  *output = std::move(value);
+  return talon::OkStatus();
+}
+
+TALON_CHAIN_NOINLINE talon::Status InspectLeaf(Context& context, int level,
+                                               Pointer* output) {
+  ASSIGN_OR_RETURN(Pointer value, Leaf(context, level));
+  *output = std::move(value);
+  return talon::OkStatus();
+}
+
+TALON_CHAIN_NOINLINE Child FinishAssemble(Context& context, int level,
+                                          Child&& child) {
+  const auto outer = [&]() -> Child {
+    return Invoke([&]() -> Child {
+      Pointer value;
+      ASSIGN_OR_RETURN(AssignmentTarget(context, value),
+                       (++context.child_results, std::move(child)));
+      return value;
+    });
+  };
+  ASSIGN_OR_RETURN(Pointer result, Invoke(outer));
+  return Finish(context, level, std::move(result));
+}
+
+#undef TALON_CHAIN_NOINLINE
+
 class Transformer {
  public:
   explicit Transformer(Context& context) : context_(context) {}
-  talon::StatusOr<Pointer> operator()(int remaining, int level) const {
+  Child operator()(int remaining, int level) const {
     Frame frame(context_);
     talon::Status entry = Prepare(context_, Role::kTransform, level, remaining);
     if (!entry.ok()) return entry;
     if (remaining == 0) return Leaf(context_, level);
     Pointer result;
-    RETURN_IF_ERROR((++context_.child_calls,
-                     Inspect(context_, remaining - 1, level + 1, &result)));
-    return Finish(context_, level, std::move(result));
+    ++context_.child_calls;
+    return FinishTransform(
+        context_, level, result,
+        Inspect(context_, remaining - 1, level + 1, &result));
   }
 
  private:
   Context& context_;
 };
 
-talon::StatusOr<Pointer> Fetch(Context& context, int remaining, int level) {
+Child Fetch(Context& context, int remaining, int level) {
   Frame frame(context);
   talon::Status entry = Prepare(context, Role::kFetch, level, remaining);
   if (!entry.ok()) return entry;
   if (remaining == 0) return Leaf(context, level);
   const Transformer transform(context);
-  const int status = 11;
-  ASSIGN_OR_RETURN(
-      Pointer result,
-      (++context.child_calls, Invoke([&]() -> talon::StatusOr<Pointer> {
-        return transform(remaining - 1, level + 1);
-      })));
-  CHECK_EQ(status, 11);
-  return Finish(context, level, std::move(result));
+  ++context.child_calls;
+  return FinishFetch(context, level, Invoke([&]() -> Child {
+                       return transform(remaining - 1, level + 1);
+                     }));
 }
 
 talon::Status Inspect(Context& context, int remaining, int level,
@@ -274,36 +334,20 @@ talon::Status Inspect(Context& context, int remaining, int level,
   Frame frame(context);
   talon::Status entry = Prepare(context, Role::kInspect, level, remaining);
   if (!entry.ok()) return entry;
-  if (remaining == 0) {
-    ASSIGN_OR_RETURN(Pointer value, Leaf(context, level));
-    *output = std::move(value);
-    return talon::OkStatus();
-  }
-  Pointer value;
-  ASSIGN_OR_RETURN(
-      AssignmentTarget(context, value),
-      (++context.child_calls, Assemble(context, remaining - 1, level + 1)));
-  RETURN_IF_ERROR(Complete(context, level, *value));
-  *output = std::move(value);
-  return talon::OkStatus();
+  if (remaining == 0) return InspectLeaf(context, level, output);
+  ++context.child_calls;
+  return FinishInspect(context, level, output,
+                       Assemble(context, remaining - 1, level + 1));
 }
 
-talon::StatusOr<Pointer> Assemble(Context& context, int remaining, int level) {
+Child Assemble(Context& context, int remaining, int level) {
   Frame frame(context);
   talon::Status entry = Prepare(context, Role::kAssemble, level, remaining);
   if (!entry.ok()) return entry;
   if (remaining == 0) return Leaf(context, level);
-  const auto outer = [&]() -> talon::StatusOr<Pointer> {
-    return Invoke([&]() -> talon::StatusOr<Pointer> {
-      Pointer value;
-      ASSIGN_OR_RETURN(
-          AssignmentTarget(context, value),
-          (++context.child_calls, Fetch(context, remaining - 1, level + 1)));
-      return value;
-    });
-  };
-  ASSIGN_OR_RETURN(Pointer result, Invoke(outer));
-  return Finish(context, level, std::move(result));
+  ++context.child_calls;
+  return FinishAssemble(context, level,
+                        Fetch(context, remaining - 1, level + 1));
 }
 
 talon::StatusOr<Pointer> Run(Context& context) {
@@ -334,6 +378,8 @@ void CheckCounters(const Context& context) {
   CHECK_EQ(context.exit_calls, exits);
   CHECK_EQ(context.child_calls,
            entry_failure ? context.failing_level : context.depth);
+  CHECK_EQ(context.child_results,
+           context.phase == kExitException ? completed : context.child_calls);
   CHECK_EQ(context.completed, completed);
   CHECK_EQ(context.frames_created, visited);
   CHECK_EQ(context.frames_destroyed, visited);

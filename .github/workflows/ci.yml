@@ -54,12 +54,36 @@ jobs:
         if: matrix.compiler == 'g++-12' && matrix.standard == 23 && matrix.config == 'Release'
         run: |
           ulimit -s 262144
+          ./build/talon_status_test --stress
           ./build/talon_call_chain_test --stress
           ./build/talon_call_chain_line_test --stress
           ./build/talon_propagation_test --stress
           ./build/talon_forwarding_test --stress
           ./build/talon_concurrency_test --stress
 
+      - name: Check bounded messages with GCC 12 link-time optimization
+        if: matrix.compiler == 'g++-12' && matrix.standard == 23 && matrix.config == 'Release'
+        run: |
+          cmake -S . -B build-lto -G Ninja -DCMAKE_CXX_COMPILER=g++-12 \
+            -DCMAKE_BUILD_TYPE=Release -DTALON_STATUS_CXX_STANDARD=23 \
+            '-DCMAKE_CXX_FLAGS=-flto -fno-exceptions -fno-rtti -fno-elide-constructors -Wodr -D_GLIBCXX_ASSERTIONS' \
+            -DCMAKE_EXE_LINKER_FLAGS=-Werror -DTALON_STATUS_BUILD_TESTS=ON \
+            -DTALON_STATUS_STRICT_WARNINGS=ON
+          cmake --build build-lto --parallel 2 --target talon_status_test
+          ./build-lto/talon_status_test --stress
+      - name: Check 65536 C++11 frames without optional copy elision
+        if: matrix.compiler == 'g++-12' && matrix.standard == 11
+        run: |
+          ulimit -s 262144
+          for opt in 1 2; do
+            g++-12 -std=c++11 "-O$opt" -g -Iinclude -Wall -Wextra -Wpedantic -Werror \
+              -fno-omit-frame-pointer -fno-elide-constructors -fsanitize=address,undefined \
+              -DTALON_STATUS_USE_LINE_COUNTER=1 tests/call_chain_test.cc -o "build/chain-O$opt"
+            "./build/chain-O$opt" --stress
+          done
+        env:
+          ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
       - name: Check optimized exception unwinding with GCC 12 ASan
         if: matrix.compiler == 'g++-12' && matrix.standard == 17
         run: |
@@ -123,6 +147,15 @@ jobs:
           done
       - name: Run the native macOS test suite
         run: ctest --test-dir "build-$(uname -m)" --output-on-failure --parallel 2
+      - name: Verify both architectures in a nested universal consumer
+        if: matrix.standard == 23
+        run: |
+          cmake -S . -B build-universal -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+            '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_BUILD_TYPE=Release \
+            -DTALON_STATUS_CXX_STANDARD=23 -DTALON_STATUS_BUILD_TESTS=ON
+          ctest --test-dir build-universal -R '^talon\.consumer\.direct$' \
+            --no-tests=error --output-on-failure
+          xcrun lipo build-universal/consumer-direct/consumer -verify_arch arm64 x86_64
 
   macos-arm64:
     # Use a single hosted Apple Silicon runner for both native suites.
@@ -175,6 +208,7 @@ jobs:
       - name: Check deep and iterative propagation without exceptions
         run: |
           ulimit -s 262144
+          ./build/talon_status_test --stress
           ./build/talon_call_chain_test --stress
           ./build/talon_call_chain_line_test --stress
           ./build/talon_propagation_test --stress
@@ -205,7 +239,7 @@ jobs:
         if: matrix.config == 'Debug'
         run: >-
           ctest --test-dir build -C Debug --output-on-failure --parallel 2
-          -R '^talon\.(status_or|macros|macros_line|concurrency|propagation|forwarding|no_exceptions|multitu|example|benchmark_smoke)$'
+          -R '^talon\.(status|status_or|macros|macros_line|concurrency|propagation|forwarding|no_exceptions|multitu|example|benchmark_smoke)$'
       - name: Run complete Release test matrix
         if: matrix.config != 'Debug'
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --parallel 2
@@ -282,3 +316,5 @@ jobs:
           -DTALON_STATUS_ABSL_TESTS=ON -DTALON_STATUS_STRICT_WARNINGS=ON
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --parallel 2
+      - name: Stress nested StatusOr propagation across the adapter
+        run: ./build/talon_absl_test --stress

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(talon-status VERSION 0.1.0 LANGUAGES CXX)
+project(talon-status VERSION 0.1.1 LANGUAGES CXX)
 
 set(TALON_STATUS_CXX_STANDARD "11" CACHE STRING
     "C++ standard for Talon's own tests, examples and benchmarks")
