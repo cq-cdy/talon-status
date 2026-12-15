@@ -1,12 +1,14 @@
 // Copyright 2026 Talon Status Contributors. SPDX-License-Identifier: Apache-2.0
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <ios>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
-#include "talon/status_macros.h"
 #include "../test.h"
+#include "talon/status_macros.h"
 
 namespace {
 using Result = talon::StatusOr<std::string>;
@@ -37,6 +39,19 @@ void CheckState(const Result& result, const Model& model) {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
                                       std::size_t size) {
+  // Interpret the same input as a fixed-width text field. Check both message
+  // paths against a bounded scan, including fields with no terminator.
+  char field[32];
+  if (size >= sizeof(field)) {
+    std::memcpy(field, data, sizeof(field));
+    std::size_t length = 0;
+    while (length < sizeof(field) && field[length] != '\0') ++length;
+    const std::string expected(field, length);
+    const auto& text = Result(talon::DataLossError(field)).status().message();
+    CHECK_EQ(text, expected);
+    CHECK_EQ(talon::DataLossError(std::hex, field).message(), expected);
+  }
+
   Result results[4];
   Model models[4];
   while (size != 0) {

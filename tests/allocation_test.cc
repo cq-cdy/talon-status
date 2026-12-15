@@ -76,6 +76,21 @@ int main() {
               .ok());  // First successful status() is allocation-free.
   }
   const talon::Status long_error = LongError();
+  {
+    talon::StatusOr<int> source = LongError();
+    FailAllocations fail;
+    // Extracting an owned message through two temporaries must only move.
+    const auto& text = std::move(source).status().message();
+    CHECK_EQ(text, long_error.message());
+    CHECK_EQ(source.status().code(), long_error.code());
+    CHECK(source.status().message().empty());
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+    // A const rvalue must copy. Failed allocation must leave it intact.
+    talon_test::CheckThrows<std::bad_alloc>(
+        [&] { (void)std::move(long_error).message(); });
+    CHECK_EQ(long_error.message(), text);
+#endif
+  }
   talon::StatusOr<std::string> aliased_error(LongError());
 #if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   {

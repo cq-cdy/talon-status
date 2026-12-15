@@ -26,7 +26,17 @@
 
 `Status()` 与 `OkStatus()` 为成功，消息为空。`Status(code, std::string)` 拥有消息；char 指针重载复制内容，null 表示 `"(null)"`。成功码丢弃任何消息，非法枚举值归一到 Unknown 并保留消息。非 OK 允许空消息。
 
-`ok()`、`code()` 和 `message()` 无抛出；message 返回对象所拥有字符串的 const 引用，生命周期到该 Status 被修改或销毁。`ToString()` 为大写码名，非空消息追加 `": " + message`，包括嵌入 NUL 字节；这不是序列化协议。
+`ok()` 和 `code()` 无抛出。`message()` 按对象的值类别决定所有权。
+
+| 调用 | 返回值与寿命 |
+|---|---|
+| `status.message()` | 左值返回 `const std::string&`，无抛出。修改或销毁状态前有效 |
+| `std::move(status).message()` | 非 const 右值返回自有 `std::string`，无抛出。源状态保留错误码并清空消息 |
+| `std::move(const_status).message()` | const 右值按值复制，分配可能失败 |
+
+`const auto& text = Lookup().status().message();` 在 `Lookup()` 按值返回 Talon 结果时会延长最终字符串的寿命。保存 `string_view`、`c_str()` 或 `data()` 指针不会延长它的寿命。跨语句使用时，建议先用 `std::string text = Lookup().status().message();` 保存消息。
+
+`ToString()` 为大写码名，非空消息追加 `": " + message`，包括嵌入 NUL 字节。不要将该格式用作序列化协议。
 
 复制拥有独立消息。复制赋值先准备新状态，分配失败时目标不变。移动不抛出，源保留原错误码、消息清空；自移动/自复制保持值。比较以码和完整消息为准，不比较对象身份；swap 无抛出。标准分配器 string 的默认构造/移动要求 noexcept，头内有实际 traits 断言。
 
@@ -41,7 +51,13 @@ auto s = talon::InvalidArgumentError("invalid size: ", size,
                                       ", expected: ", expected);
 ```
 
-std::string/string_view 保留完整长度与嵌入 NUL；char 指针读到第一个 NUL，null 输出 `(null)`，空字符串输出空内容。非空 char 指针必须可读且正确终止；库不能检测悬垂指针。临时字符串在函数调用期间读取完毕，随后释放不影响消息。
+文本和字节缓冲区按以下规则传入。
+
+- `std::string` 和 `std::string_view` 保留完整长度与嵌入 NUL。工厂在调用期间完成复制。
+- 已知长度的 `char[N]` 最多读取 N 个字符，遇到首个 NUL 停止。无终止符时要求整个字段已初始化。该规则同样适用于 `Status(code, field)`。
+- 数组退化成指针后，长度信息会丢失。裸 `char*`、`const char*` 以及未知长度的字符数组必须可读且以 NUL 结尾。空指针输出 `(null)`。
+- 工厂拒绝直接传入 `signed char` 或 `unsigned char` 指针和数组，包括以它们为别名的字节缓冲区。需要保留原始字节时，对有效范围显式构造 `std::string(reinterpret_cast<const char*>(data), size)`。写入日志前应按业务要求编码和脱敏。单个字节仍按整数输出。
+- 自定义类型同时提供流插入器和隐式 `const char*` 转换时，工厂和直接文本构造优先使用匹配的插入器。只有隐式转换时，转换后的非空指针同样需要有效的终止符。库不会为任意业务对象自动脱敏。
 
 采用经典 locale 的 ostream 默认格式：bool 为 0/1，char 为字符，signed/unsigned char 为整数，浮点使用默认流精度（不承诺无损数值序列化）。自定义插入器可改变后续流格式，应自行保持其约定。不可插入类型产生明确 static_assert 诊断。开启异常时，格式化异常会传播，内部流对 badbit/failbit 默认抛出 ios_base::failure。关闭异常时，内部流不设置异常掩码。一次插入完成后若流处于失败状态，会停止后续插入并将整条消息替换为 `(format error)`，保留原错误码。这不能阻止调用前的参数求值。自定义插入器不得自行开启流异常或向无异常代码抛出异常。没有任意类型自动格式化、宽字符串转码、fmt 或 Abseil 依赖。
 
@@ -143,6 +159,8 @@ ASSIGN 总是从内部结果的右值提取 T。若 T 显式删除移动构造�
 启用适配后，宏支持两家的 Status/StatusOr 输入，以及两家的 Status/StatusOr 返回目标（RETURN 4×4，ASSIGN 两种结果输入×四种目标）。代理直接转换到最终目标类型，避免连续两次用户转换。CONTINUE 支持四种输入，仅检查并丢弃错误。
 
 全部标准错误码与消息字节被保留；Abseil 非标准码归一 Unknown。同体系 Abseil 错误返回不经过 Talon，保留原 payload；跨体系转换不保留 payload，Talon 不提供该存储能力。API 习惯相似、迁移辅助和这里声明的类型互操作，都不等于全源码或 ABI 兼容。
+
+对 `absl::StatusOr<absl::Status>`，外层失败和成功携带非 OK 的值是两种不同的结果。Talon 传播宏和 `ToAbslStatusOr` 保留这个区别。若业务值本身为 `absl::Status`，它随成功值复制或移动，保留自身的 payload。只有跨库转换的外层错误会失去 payload。
 
 ## 线程、重入和布局
 

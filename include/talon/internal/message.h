@@ -32,12 +32,43 @@ class IsStreamInsertable {
   static const bool value = decltype(Test<T>(0))::value;
 };
 
-inline void AppendMessage(std::ostream& stream, const char* value) {
-  stream << (value == nullptr ? "(null)" : value);
+inline const char* NonNullText(const char* value) noexcept {
+  return value == nullptr ? "(null)" : value;
 }
-inline void AppendMessage(std::ostream& stream, char* value) {
-  AppendMessage(stream, static_cast<const char*>(value));
+
+// Keep array bounds until after the first NUL search. A full fixed-width
+// field need not have a terminator anywhere in its storage.
+template <std::size_t N>
+std::size_t TextLength(const char (&text)[N]) noexcept {
+  const char* end = std::char_traits<char>::find(text, N, '\0');
+  const std::size_t length =
+      end == nullptr ? N : static_cast<std::size_t>(end - text);
+  // Make the bound visible to GCC 12 LTO even after find becomes memchr.
+  return length < N ? length : N;
 }
+
+template <std::size_t N>
+void AppendMessage(std::ostream& stream, const char (&text)[N]) {
+  // Preserve width, fill and alignment set by earlier stream manipulators.
+#if TALON_STATUS_INTERNAL_LANGUAGE >= 201703L
+  stream << std::string_view(text, TextLength(text));
+#else
+  if (TextLength(text) == N) {
+    stream << std::string(text, N);
+  } else {
+    stream << text;
+  }
+#endif
+}
+
+namespace message_stream {
+// Compete at the point of insertion. A custom inserter wins over conversion
+// to const char*, while conversion-only wrappers still get null handling.
+inline std::ostream& operator<<(std::ostream& stream, const char* value) {
+  return std::operator<<(stream, NonNullText(value));
+}
+}  // namespace message_stream
+
 inline void AppendMessage(std::ostream& stream, std::nullptr_t) {
   stream << "(null)";
 }
@@ -48,11 +79,19 @@ inline void AppendMessage(std::ostream& stream, unsigned char value) {
   stream << static_cast<unsigned int>(value);
 }
 template <typename T>
-typename std::enable_if<
-    !std::is_convertible<const T&, const char*>::value>::type
-AppendMessage(std::ostream& stream, const T& value) {
+void AppendMessage(std::ostream& stream, const T& value) {
+  // ostream treats byte pointers as NUL-terminated text. Never scan an
+  // unbounded binary buffer or bypass a user's custom insertion operator.
+  typedef typename std::decay<T>::type Value;
+  typedef typename std::remove_pointer<Value>::type Pointee;
+  typedef typename std::remove_cv<Pointee>::type Element;
+  static_assert(!std::is_pointer<Value>::value ||
+                    (!std::is_same<Element, signed char>::value &&
+                     !std::is_same<Element, unsigned char>::value),
+                "Talon byte buffers require an explicit length");
   static_assert(IsStreamInsertable<T>::value,
                 "Talon message arguments must support stream insertion");
+  using message_stream::operator<<;
   stream << value;
 }
 
@@ -91,11 +130,15 @@ struct AreDirectMessageArgs<First, Rest...>
 inline void AppendDirect(std::string& output, const std::string& value) {
   output.append(value);
 }
-inline void AppendDirect(std::string& output, const char* value) {
-  output.append(value == nullptr ? "(null)" : value);
+template <std::size_t N>
+void AppendDirect(std::string& output, const char (&text)[N]) {
+  output.append(text, TextLength(text));
 }
-inline void AppendDirect(std::string& output, char* value) {
-  AppendDirect(output, static_cast<const char*>(value));
+template <typename T>
+typename std::enable_if<std::is_convertible<const T&, const char*>::value &&
+                        std::extent<T>::value == 0>::type
+AppendDirect(std::string& output, const T& value) {
+  output.append(NonNullText(value));
 }
 inline void AppendDirect(std::string& output, std::nullptr_t) {
   output.append("(null)");
@@ -145,7 +188,7 @@ AppendDirect(std::string& output, T value) {
 template <typename... Args>
 std::string MakeMessageImpl(std::true_type, const Args&... args) {
   std::string output;
-  const int sequence[] = {0, (AppendDirect(output, args), 0)...};
+  const int sequence[] = {0, (internal::AppendDirect(output, args), 0)...};
   (void)sequence;
   return output;
 }
@@ -157,12 +200,12 @@ std::string MakeMessageImpl(std::false_type, const Args&... args) {
   // List-initialization sequences stream insertion in argument order in C++11.
 #if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   stream.exceptions(std::ios::badbit | std::ios::failbit);
-  const int sequence[] = {0, (AppendMessage(stream, args), 0)...};
+  const int sequence[] = {0, (internal::AppendMessage(stream, args), 0)...};
 #else
   // Even a caller built with -fno-exceptions can link to a throwing iostream
   // implementation. Stop at the first failed insertion and discard the prefix.
   const int sequence[] = {
-      0, (stream.fail() ? 0 : (AppendMessage(stream, args), 0))...};
+      0, (stream.fail() ? 0 : (internal::AppendMessage(stream, args), 0))...};
   if (stream.fail()) return "(format error)";
 #endif
   (void)sequence;
@@ -171,7 +214,7 @@ std::string MakeMessageImpl(std::false_type, const Args&... args) {
 
 template <typename... Args>
 std::string MakeMessage(const Args&... args) {
-  return MakeMessageImpl(AreDirectMessageArgs<Args...>(), args...);
+  return internal::MakeMessageImpl(AreDirectMessageArgs<Args...>(), args...);
 }
 
 }  // namespace internal

@@ -12,6 +12,7 @@
 #include <string_view>
 #endif
 
+#include "stress.h"
 #include "test.h"
 
 namespace talon_test {
@@ -38,6 +39,98 @@ std::ostream& operator<<(std::ostream& stream, const HexFormat&) {
 struct StreamMode {};
 std::ostream& operator<<(std::ostream& stream, const StreamMode&) {
   return stream;
+}
+
+struct Masked {
+  operator const char*() const { return "raw-value"; }
+};
+struct NullText {
+  operator const char*() const { return nullptr; }
+};
+std::ostream& operator<<(std::ostream& stream, const Masked&) {
+  return stream << "[redacted]";
+}
+
+// Internal helper names in the caller's namespace must not override insertion.
+struct ItemWithHelper {};
+void AppendMessage(std::ostream&, const ItemWithHelper&) = delete;
+std::ostream& operator<<(std::ostream& stream, const ItemWithHelper&) {
+  return stream << "item";
+}
+
+extern const char kExternalText[];
+void TestBoundedMessages() {
+  const char full[] = {'a', 'b', 'c'};
+  char padded[] = {'d', '\0', 'e'};
+  CHECK_EQ(talon::InternalError(full, '/', padded).message(), "abc/d");
+  CHECK_EQ(talon::InternalError(std::setw(5), full, '/', padded).message(),
+           "  abc/d");
+  CHECK_EQ(talon::Status(talon::StatusCode::kInternal, full).message(), "abc");
+  CHECK_EQ(talon::Status(talon::StatusCode::kInternal, padded).message(), "d");
+  CHECK_EQ(talon::InternalError(Masked(), '/', ItemWithHelper()).message(),
+           "[redacted]/item");
+  CHECK_EQ(talon::Status(talon::StatusCode::kInternal, Masked()).message(),
+           "[redacted]");
+  CHECK_EQ(talon::InternalError(NullText()).message(), "(null)");
+  CHECK_EQ(talon::InternalError(kExternalText).message(), "external");
+  CHECK_EQ(talon::Status(talon::StatusCode::kInternal, 0).message(), "(null)");
+  CHECK_EQ(talon::Status(talon::StatusCode::kInternal, nullptr).message(),
+           "(null)");
+}
+const char kExternalText[] = "external";
+
+template <typename T>
+struct Secret {
+  T value;
+  int* conversions;
+  int* insertions;
+  operator const char*() const {
+    ++*conversions;
+    return value;
+  }
+};
+
+template <typename T>
+std::ostream& operator<<(std::ostream& stream, const Secret<T>& secret) {
+  ++*secret.insertions;
+  return stream << "[hidden]" << std::hex;
+}
+
+template <std::size_t N>
+void CheckFieldBoundaries(int repetitions) {
+  for (int round = 0; round < repetitions; ++round) {
+    char field[N];
+    for (std::size_t i = 0; i < N; ++i) {
+      field[i] = static_cast<char>('A' + (i + round) % 26);
+    }
+    const std::string original(field, N);
+    int conversions = 0;
+    int insertions = 0;
+    const Secret<const char*> secret = {"private", &conversions, &insertions};
+    // Visit every possible first NUL and the unterminated case. Bytes after
+    // the first NUL must be ignored only for the text field.
+    for (std::size_t length = 0; length <= N; ++length) {
+      if (length > 0) field[length - 1] = original[length - 1];
+      if (length < N) field[length] = '\0';
+      const std::string prefix = original.substr(0, length);
+      const std::string binary(field, N);
+      const auto& direct =
+          talon::DataLossError(field, '/', binary, '/', -17).message();
+      CHECK_EQ(direct, prefix + "/" + binary + "/-17");
+      const auto& mixed =
+          talon::DataLossError(std::setfill('.'), std::setw(4), field, '/',
+                               secret, '/', 255, '/', field, '/', binary)
+              .message();
+      CHECK_EQ(mixed, std::string(length < 4 ? 4 - length : 0, '.') + prefix +
+                          "/[hidden]/ff/" + prefix + "/" + binary);
+      const talon::Status immutable(talon::StatusCode::kDataLoss, field);
+      const auto& copy = std::move(immutable).message();
+      CHECK_EQ(copy, prefix);
+      CHECK_EQ(immutable.message(), prefix);
+      CHECK_EQ(conversions, 0);
+      CHECK_EQ(insertions, static_cast<int>(length + 1));
+    }
+  }
 }
 
 template <typename T>
@@ -156,6 +249,24 @@ void TestCodes() {
 }
 
 void TestOwnership() {
+  static_assert(
+      std::is_same<decltype(std::declval<const talon::Status&>().message()),
+                   const std::string&>::value &&
+          std::is_same<decltype(std::declval<talon::Status&&>().message()),
+                       std::string>::value &&
+          std::is_same<
+              decltype(std::declval<const talon::Status&&>().message()),
+              std::string>::value,
+      "temporary statuses must return owned messages");
+  const talon::Status immutable = talon::InternalError("copy");
+  const auto& copy = std::move(immutable).message();
+  CHECK_EQ(copy, "copy");
+  CHECK_EQ(immutable.message(), "copy");
+  talon::Status movable = talon::InternalError("take");
+  const auto& taken = std::move(movable).message();
+  CHECK_EQ(taken, "take");
+  CHECK(movable.message().empty());
+  CHECK_EQ(movable.code(), talon::StatusCode::kInternal);
   talon::Status success;
   CHECK(success.ok());
   CHECK_EQ(success, talon::OkStatus());
@@ -243,10 +354,20 @@ void TestMessages() {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  const bool stress = talon_test::StressRequested(argc, argv);
   TestCodes();
   TestOwnership();
+  TestBoundedMessages();
   TestMessages();
   TestDirectMessageEquivalence();
+  const int repetitions = stress ? 128 : 1;
+  CheckFieldBoundaries<1>(repetitions);
+  CheckFieldBoundaries<15>(repetitions);
+  CheckFieldBoundaries<16>(repetitions);
+  CheckFieldBoundaries<23>(repetitions);
+  CheckFieldBoundaries<24>(repetitions);
+  CheckFieldBoundaries<256>(repetitions);
+  CheckFieldBoundaries<4096>(stress ? 16 : 1);
   return 0;
 }

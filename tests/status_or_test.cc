@@ -233,6 +233,10 @@ static_assert(!std::is_nothrow_move_constructible<StatusOr<Tracked>>::value &&
 #pragma warning(disable : 4324)
 #endif
 void TestBasicsAndAccess() {
+  const std::string long_message(500, 'x');
+  const auto& text =
+      StatusOr<int>(talon::InternalError(long_message)).status().message();
+  CHECK_EQ(text, long_message);
   StatusOr<NoDefault> empty;
   CHECK(!empty.ok());
   CHECK_EQ(empty.status(), talon::UnknownError());

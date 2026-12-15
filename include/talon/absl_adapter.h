@@ -2,6 +2,7 @@
 #ifndef TALON_ABSL_ADAPTER_H_
 #define TALON_ABSL_ADAPTER_H_
 
+#include <functional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -63,6 +64,23 @@ inline absl::StatusCode ToAbslCode(StatusCode code) noexcept {
   }
 }
 
+template <typename T>
+struct ErrorReturnTarget<absl::StatusOr<T>> {
+  typedef absl::Status status_type;
+  static absl::StatusOr<T> Make(absl::Status&& status) {
+    return absl::StatusOr<T>(std::move(status));
+  }
+};
+
+// For T == absl::Status, a raw Status selects Abseil's *value* constructor.
+// A distinct status-convertible source selects the outer error constructor.
+// Abseil copies the status during construction, including its payloads.
+template <>
+inline absl::StatusOr<absl::Status>
+ErrorReturnTarget<absl::StatusOr<absl::Status>>::Make(absl::Status&& status) {
+  return absl::StatusOr<absl::Status>(std::cref(status));
+}
+
 }  // namespace internal
 
 // Cross-system conversion owns a copy of the complete message, including NUL
@@ -102,7 +120,10 @@ template <typename T>
 typename std::enable_if<std::is_copy_constructible<T>::value,
                         absl::StatusOr<T> >::type
 ToAbslStatusOr(const StatusOr<T>& result) {
-  if (!result.ok()) return ToAbslStatus(result.status());
+  if (!result.ok()) {
+    return internal::ErrorReturnTarget<absl::StatusOr<T>>::Make(
+        ToAbslStatus(result.status()));
+  }
   return absl::StatusOr<T>(absl::in_place, result.value());
 }
 
@@ -110,7 +131,10 @@ template <typename T>
 typename std::enable_if<std::is_move_constructible<T>::value,
                         absl::StatusOr<T> >::type
 ToAbslStatusOr(StatusOr<T>&& result) {
-  if (!result.ok()) return ToAbslStatus(std::move(result).status());
+  if (!result.ok()) {
+    return internal::ErrorReturnTarget<absl::StatusOr<T>>::Make(
+        ToAbslStatus(std::move(result).status()));
+  }
   return absl::StatusOr<T>(absl::in_place, std::move(result).value());
 }
 
@@ -148,14 +172,6 @@ template <>
 struct ErrorReturnTarget<absl::Status> {
   typedef absl::Status status_type;
   static absl::Status Make(absl::Status&& status) { return std::move(status); }
-};
-
-template <typename T>
-struct ErrorReturnTarget<absl::StatusOr<T> > {
-  typedef absl::Status status_type;
-  static absl::StatusOr<T> Make(absl::Status&& status) {
-    return absl::StatusOr<T>(std::move(status));
-  }
 };
 
 }  // namespace internal

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "absl/strings/cord.h"
+#include "stress.h"
 #include "talon/absl_adapter.h"
 #include "talon/status_macros_short.h"
 #include "test.h"
@@ -398,6 +399,95 @@ void TestCodeAndMessageMapping() {
   CHECK_EQ(owned.message(), "temporary message");
 }
 
+absl::StatusOr<absl::Status> ReturnNestedStatus(const absl::Status& status) {
+  TALON_RETURN_IF_ERROR(status);
+  return absl::StatusOr<absl::Status>(absl::in_place, AbslError());
+}
+
+absl::StatusOr<absl::Status> AssignNestedStatus(talon::StatusOr<int> input) {
+  TALON_ASSIGN_OR_RETURN(int value, std::move(input));
+  CHECK_EQ(value, 42);
+  return absl::StatusOr<absl::Status>(absl::in_place, absl::OkStatus());
+}
+
+void TestNestedStatus() {
+  const auto propagated = ReturnNestedStatus(AbslError());
+  CHECK(!propagated.ok());
+  CHECK_EQ(CanonicalStatus(propagated.status()), TalonError());
+  CHECK(HasPayload(propagated.status()));
+  const auto assigned = AssignNestedStatus(TalonError());
+  CHECK(!assigned.ok());
+  CHECK_EQ(CanonicalStatus(assigned.status()), TalonError());
+  CHECK(AssignNestedStatus(42).value().ok());
+
+  talon::StatusOr<absl::Status> failure = TalonError();
+  const auto copied = talon::ToAbslStatusOr(failure);
+  const auto moved = talon::ToAbslStatusOr(std::move(failure));
+  CHECK(!copied.ok() && !moved.ok());
+  CHECK_EQ(CanonicalStatus(copied.status()), TalonError());
+  CHECK_EQ(CanonicalStatus(moved.status()), TalonError());
+  CHECK_EQ(talon::ToTalonStatusOr(copied).status(), TalonError());
+
+  // A successful outer result may intentionally hold a non-OK status.
+  const auto success = ReturnNestedStatus(absl::OkStatus());
+  CHECK(success.ok() && !success.value().ok());
+  const auto round_trip =
+      talon::ToAbslStatusOr(talon::ToTalonStatusOr(success));
+  CHECK(round_trip.ok());
+  CHECK_EQ(CanonicalStatus(round_trip.value()), TalonError());
+  CHECK(HasPayload(round_trip.value()));
+}
+
+using Nested = absl::StatusOr<absl::Status>;
+
+Nested ForwardNested(Nested input, int step, int* completed) {
+  if (step % 2 == 0) {
+    TALON_RETURN_IF_ERROR(std::move(input));
+    ++*completed;
+    return input;
+  }
+  TALON_ASSIGN_OR_RETURN(absl::Status value, std::move(input));
+  ++*completed;
+  return Nested(absl::in_place, std::move(value));
+}
+
+void StressNestedStatus(int steps) {
+  const std::string message = ErrorMessage();
+  for (int code = 1; code <= 16; ++code) {
+    absl::Status error(static_cast<absl::StatusCode>(code), message);
+    error.SetPayload(kPayloadUrl, absl::Cord("owned payload"));
+    const talon::Status expected(static_cast<talon::StatusCode>(code), message);
+    Nested failure = ReturnNestedStatus(error);
+    Nested success(absl::in_place, error);
+    int completed = 0;
+    for (int i = 0; i < steps; ++i) {
+      failure = ForwardNested(std::move(failure), i, &completed);
+      success = ForwardNested(std::move(success), i, &completed);
+      CHECK_EQ(completed, i + 1);
+      CHECK(!failure.ok() && success.ok());
+      CHECK_EQ(failure.status(), error);
+      CHECK_EQ(success.value(), error);
+      CHECK(HasPayload(failure.status()));
+      CHECK(HasPayload(success.value()));
+
+      // Crossing systems drops payloads on the outer error only. A payload
+      // held by a successful value must survive both copy and move paths.
+      const auto copied = talon::ToTalonStatusOr(failure);
+      const auto converted =
+          i % 2 ? talon::ToAbslStatusOr(copied)
+                : talon::ToAbslStatusOr(talon::ToTalonStatusOr(failure));
+      CHECK(!converted.ok());
+      CHECK(!HasPayload(converted.status()));
+      const auto& text = talon::ToTalonStatus(converted.status()).message();
+      CHECK_EQ(text, message);
+      CHECK_EQ(CanonicalStatus(converted.status()), expected);
+      success =
+          talon::ToAbslStatusOr(talon::ToTalonStatusOr(std::move(success)));
+      CHECK(success.ok() && HasPayload(success.value()));
+    }
+  }
+}
+
 void TestNamedResultConversions() {
   const absl::StatusOr<std::string> absl_value(std::string("owned"));
   const talon::StatusOr<std::string> talon_copy =
@@ -542,8 +632,11 @@ void TestMoveOnlyAndGreedyValues() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  const bool stress = talon_test::StressRequested(argc, argv);
   TestCodeAndMessageMapping();
+  TestNestedStatus();
+  StressNestedStatus(stress ? 65536 : 32);
   TestNamedResultConversions();
   TestMacroMatrix();
   TestTemporaryReturnMatrix();

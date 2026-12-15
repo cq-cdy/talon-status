@@ -2,6 +2,7 @@
 #ifndef TALON_STATUS_H_
 #define TALON_STATUS_H_
 
+#include <cstddef>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -83,8 +84,17 @@ class Status {
         message_(code_ == StatusCode::kOk ? std::string()
                                           : std::move(message)) {}
 
-  Status(StatusCode code, const char* message)
-      : Status(code, std::string(message == nullptr ? "(null)" : message)) {}
+  Status(StatusCode code, std::nullptr_t) : Status(code, "(null)") {}
+
+  // Preserve array bounds and use the same insertion rules as the factories
+  // for types that offer both a text conversion and a custom formatter.
+  template <typename S, typename std::enable_if<
+                            std::is_convertible<const S&, const char*>::value,
+                            int>::type = 0>
+  Status(StatusCode code, const S& message)
+      : Status(code, code == StatusCode::kOk ? std::string()
+                                             : internal::MakeMessage(message)) {
+  }
 
   Status(const Status&) = default;
   Status(Status&& other) noexcept
@@ -110,7 +120,13 @@ class Status {
 
   bool ok() const noexcept { return code_ == StatusCode::kOk; }
   StatusCode code() const noexcept { return code_; }
-  const std::string& message() const noexcept { return message_; }
+  const std::string& message() const& noexcept { return message_; }
+  std::string message() && noexcept {
+    std::string text(std::move(message_));
+    message_.clear();
+    return text;
+  }
+  std::string message() const&& { return message_; }
   std::string ToString() const {
     const std::string name(StatusCodeToString(code_));
     return message_.empty() ? name : name + ": " + message_;
