@@ -5,12 +5,12 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      macos_runner:
-        description: Native macOS runner
+      macos_arm64_runner:
+        description: Native Apple Silicon runner
         type: choice
-        default: macos-15-intel
+        default: macos-26
         options:
-          - macos-15-intel
+          - macos-26
           - macos-15
 
 permissions:
@@ -100,8 +100,7 @@ jobs:
       - run: ctest --test-dir build --output-on-failure --parallel 2
 
   macos:
-    # Keep push builds independent of the constrained Apple Silicon pool.
-    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    runs-on: macos-15-intel
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     strategy:
@@ -124,6 +123,63 @@ jobs:
           done
       - name: Run the native macOS test suite
         run: ctest --test-dir "build-$(uname -m)" --output-on-failure --parallel 2
+
+  macos-arm64:
+    # Use a single hosted Apple Silicon runner for both native suites.
+    runs-on: ${{ inputs.macos_arm64_runner || 'macos-26' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Apple Silicon and record the toolchain
+        run: |
+          uname -m
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun clang++ --version
+      - name: Build and run native C++11 and C++23 tests
+        run: |
+          for standard in 11 23; do
+            echo "::group::Native ARM64 C++$standard"
+            cmake -S . -B "build-$standard" -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release \
+              -DTALON_STATUS_CXX_STANDARD="$standard" \
+              -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON \
+              -DTALON_STATUS_BUILD_BENCHMARKS=ON -DTALON_STATUS_STRICT_WARNINGS=ON
+            cmake --build "build-$standard" --parallel 3
+            xcrun lipo "build-$standard/talon_status_or_test" -verify_arch arm64
+            ctest --test-dir "build-$standard" --output-on-failure --parallel 3
+            echo "::endgroup::"
+          done
+
+  no-exceptions:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {compiler: g++-14, standard: 11}
+          - {compiler: clang++-18, standard: 23}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.compiler }} ninja-build
+      - name: Verify a project built with -fno-exceptions and -fno-rtti
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} \
+            -DCMAKE_BUILD_TYPE=Release -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }} \
+            "-DCMAKE_CXX_FLAGS=-fno-exceptions -fno-rtti" \
+            -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON \
+            -DTALON_STATUS_BUILD_BENCHMARKS=ON -DTALON_STATUS_STRICT_WARNINGS=ON
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure --parallel 2
+      - name: Check deep and iterative propagation without exceptions
+        run: |
+          ulimit -s 262144
+          ./build/talon_call_chain_test --stress
+          ./build/talon_call_chain_line_test --stress
+          ./build/talon_propagation_test --stress
+          ./build/talon_forwarding_test --stress
+          ./build/talon_concurrency_test --stress
 
   windows:
     runs-on: windows-2022
@@ -149,7 +205,7 @@ jobs:
         if: matrix.config == 'Debug'
         run: >-
           ctest --test-dir build -C Debug --output-on-failure --parallel 2
-          -R '^talon\.(status_or|macros|macros_line|concurrency|propagation|forwarding|multitu|example|benchmark_smoke)$'
+          -R '^talon\.(status_or|macros|macros_line|concurrency|propagation|forwarding|no_exceptions|multitu|example|benchmark_smoke)$'
       - name: Run complete Release test matrix
         if: matrix.config != 'Debug'
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --parallel 2

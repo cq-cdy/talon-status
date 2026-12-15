@@ -91,16 +91,24 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
         break;
       case 6:
         if (model.code == 0) {
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
           talon_test::CheckThrows<std::invalid_argument>(
               [&] { out = out.status(); });
+#else
+          CHECK(out.status().ok());
+#endif
         } else {
           out = out.status();
         }
         break;
       case 7:
         if (model.code != 0) {
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
           talon_test::CheckThrows<talon::BadStatusOrAccess>(
               [&] { (void)out.value(); });
+#else
+          CHECK(!out.ok());
+#endif
         }
         break;
       case 8:

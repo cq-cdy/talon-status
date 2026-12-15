@@ -176,31 +176,38 @@ struct Tracked {
   static int born;
   static int destroyed;
   static Operation fail;
+  static void FailIf(Operation operation) {
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+    if (fail == operation) throw Fault();
+#else
+    CHECK(fail != operation);
+#endif
+  }
   explicit Tracked(int value) : value(value) {
-    if (fail == kConstruct) throw Fault();
+    FailIf(kConstruct);
     ++live;
     ++born;
   }
   Tracked(const Tracked& other) : value(other.value) {
-    if (fail == kCopy) throw Fault();
+    FailIf(kCopy);
     ++live;
     ++born;
   }
   Tracked(Tracked&& other) noexcept(false) : value(other.value) {
     other.value = -1;
-    if (fail == kMove) throw Fault();
+    FailIf(kMove);
     ++live;
     ++born;
   }
   Tracked& operator=(const Tracked& other) {
     value = other.value;
-    if (fail == kCopyAssign) throw Fault();
+    FailIf(kCopyAssign);
     return *this;
   }
   Tracked& operator=(Tracked&& other) noexcept(false) {
     value = other.value;
     other.value = -1;
-    if (fail == kMoveAssign) throw Fault();
+    FailIf(kMoveAssign);
     return *this;
   }
   ~Tracked() noexcept {
@@ -229,15 +236,18 @@ void TestBasicsAndAccess() {
   StatusOr<NoDefault> empty;
   CHECK(!empty.ok());
   CHECK_EQ(empty.status(), talon::UnknownError());
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   talon_test::CheckThrows<std::invalid_argument>(
       [] { StatusOr<int> invalid(talon::OkStatus()); });
+#endif
   const talon::Status error = talon::NotFoundError("details");
   StatusOr<NoDefault> bad(error);
   CHECK_EQ(bad.status(), error);
+  const StatusOr<NoDefault>& const_bad = bad;
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   talon_test::CheckThrows<talon::BadStatusOrAccess>([&] { (void)bad.value(); });
   talon_test::CheckThrows<talon::BadStatusOrAccess>([&] { (void)*bad; });
   talon_test::CheckThrows<talon::BadStatusOrAccess>([&] { (void)bad->number; });
-  const StatusOr<NoDefault>& const_bad = bad;
   talon_test::CheckThrows<talon::BadStatusOrAccess>(
       [&] { (void)const_bad.value(); });
   talon_test::CheckThrows<talon::BadStatusOrAccess>([&] { (void)*const_bad; });
@@ -257,15 +267,18 @@ void TestBasicsAndAccess() {
     CHECK_EQ(exception.status(), error);
     CHECK_EQ(std::string(exception.what()), error.ToString());
   }
+#endif
   StatusOr<int> success = 42;
   CHECK(success.status().ok());
   CHECK(std::move(success).status().ok());
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   talon_test::CheckThrows<std::invalid_argument>(
       [&] { success = talon::OkStatus(); });
   CHECK(success.ok() && *success == 42);
   talon_test::CheckThrows<std::invalid_argument>(
       [&] { bad = talon::OkStatus(); });
   CHECK_EQ(bad.status(), error);
+#endif
   StatusOr<int*> pointer = nullptr;
   CHECK(pointer.ok());
   CHECK_EQ(*pointer, nullptr);
@@ -402,10 +415,12 @@ void TestAliasedTransitions() {
     source = Detail{error};
     source = std::move(source->error);
     CHECK_EQ(source.status(), error);
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
     source = Detail{talon::OkStatus()};
     talon_test::CheckThrows<std::invalid_argument>(
         [&] { source = source->error; });
     CHECK(source.ok() && source->error.ok());
+#endif
   }
 }
 
@@ -481,6 +496,7 @@ void TestContainerTransitions() {
   }
 }
 
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
 void TestThrowingLifetimes() {
   CHECK_EQ(Tracked::live, 0);
   Tracked::fail = Tracked::kConstruct;
@@ -532,6 +548,7 @@ void TestThrowingLifetimes() {
   CHECK_EQ(Tracked::live, 0);
   CHECK_EQ(Tracked::born, Tracked::destroyed);
 }
+#endif
 
 }  // namespace
 
@@ -541,6 +558,8 @@ int main() {
   TestReconstructedSubobjects();
   TestAliasedTransitions();
   TestContainerTransitions();
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   TestThrowingLifetimes();
+#endif
   return 0;
 }

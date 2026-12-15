@@ -225,8 +225,13 @@ void TestMessages() {
                .message(),
            "18446744073709551615");
   CHECK_EQ(talon::InternalError(Item{42}).message(), "item=42");
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   talon_test::CheckThrows<std::ios_base::failure>(
       [] { (void)talon::InternalError(BrokenFormat()); });
+#else
+  CHECK_EQ(talon::InternalError("discard", BrokenFormat()).message(),
+           "(format error)");
+#endif
 #if TALON_STATUS_INTERNAL_LANGUAGE >= 201703L
   std::string source("view\0data", 9);
   const talon::Status view_status =

@@ -129,7 +129,9 @@ talon::Status Complete(Context& context, int level, Value& value) {
   if (level == context.failing_level) {
     if (context.phase == kExitError)
       return talon::Status(context.error_code, context.error_message);
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
     if (context.phase == kExitException) throw ChainException(level);
+#endif
   }
   value.score += static_cast<std::uint64_t>(level + 1);
   ++context.completed;
@@ -360,6 +362,7 @@ void CheckCounters(const Context& context) {
 
 void CheckCase(int depth, Phase phase, int failing_level) {
   Context context(depth, phase, failing_level);
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   if (phase == kExitException) {
     bool caught = false;
     try {
@@ -369,7 +372,11 @@ void CheckCase(int depth, Phase phase, int failing_level) {
       caught = true;
     }
     CHECK(caught);
-  } else {
+    CheckCounters(context);
+    return;
+  }
+#endif
+  {
     const talon::StatusOr<Pointer> result = Run(context);
     CHECK_EQ(result.ok(), phase == kSuccess);
     if (result.ok()) {
@@ -400,8 +407,10 @@ int main(int argc, char** argv) {
       if (!talon_test::InjectAt(depth, level)) continue;
       talon_chain_test::CheckCase(depth, talon_chain_test::kEntryError, level);
       talon_chain_test::CheckCase(depth, talon_chain_test::kExitError, level);
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
       talon_chain_test::CheckCase(depth, talon_chain_test::kExitException,
                                   level);
+#endif
     }
   }
   return 0;

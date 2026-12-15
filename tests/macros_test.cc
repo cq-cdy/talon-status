@@ -94,8 +94,10 @@ void TestGreedyValue() {
   CHECK_EQ(host::Propagate(error, 42).status(), error);
   CHECK_EQ(host::Propagate(talon::OkStatus(), error).status(), error);
   CHECK(host::Propagate(talon::OkStatus(), 42).ok());
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   talon_test::CheckThrows<::std::invalid_argument>(
       [] { (void)talon::StatusOr<host::Greedy>(talon::OkStatus()); });
+#endif
 
   // An inner failure is an ordinary value when explicitly nested.
   using Inner = talon::StatusOr<int>;

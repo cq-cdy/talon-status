@@ -3,10 +3,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -19,17 +19,18 @@ struct Case {
   const char* name;
   talon_bench::Workload run;
 };
-std::size_t ParseCount(const char* argument) {
-  const std::string text(argument);
-  if (text.empty() ||
-      text.find_first_not_of("0123456789") != std::string::npos) {
-    throw std::invalid_argument("counts must contain decimal digits only");
+bool ParseCount(const char* argument, std::size_t* result) {
+  std::size_t value = 0;
+  if (*argument == '\0') return false;
+  for (const char* p = argument; *p != '\0'; ++p) {
+    if (*p < '0' || *p > '9') return false;
+    const unsigned digit = static_cast<unsigned>(*p - '0');
+    if (value > ((std::numeric_limits<std::size_t>::max)() - digit) / 10)
+      return false;
+    value = value * 10 + digit;
   }
-  const unsigned long value = std::stoul(text);
-  if (value > (std::numeric_limits<std::size_t>::max)()) {
-    throw std::out_of_range("count does not fit size_t");
-  }
-  return static_cast<std::size_t>(value);
+  *result = value;
+  return true;
 }
 }  // namespace
 
@@ -45,13 +46,20 @@ std::uint64_t DigestResult(const talon::StatusOr<int>& result) {
 }  // namespace talon_bench
 
 int main(int argc, char** argv) {
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   try {
-    const std::size_t iterations = argc > 1 ? ParseCount(argv[1]) : 30000;
-    const std::size_t requested_repeats = argc > 2 ? ParseCount(argv[2]) : 7;
+#endif
+    std::size_t iterations = 30000;
+    std::size_t requested_repeats = 7;
+    if ((argc > 1 && !ParseCount(argv[1], &iterations)) ||
+        (argc > 2 && !ParseCount(argv[2], &requested_repeats))) {
+      std::cerr << "counts must contain decimal digits and fit size_t\n";
+      return 1;
+    }
     if (argc > 3 || iterations == 0 || requested_repeats == 0 ||
         requested_repeats > 100) {
-      throw std::invalid_argument(
-          "iterations must be positive; repeats must be 1..100");
+      std::cerr << "iterations must be positive; repeats must be 1..100\n";
+      return 1;
     }
     const unsigned repeats = static_cast<unsigned>(requested_repeats);
     const Case cases[] = {{"success", talon_bench::Success},
@@ -70,8 +78,10 @@ int main(int argc, char** argv) {
         const auto begin = std::chrono::steady_clock::now();
         const std::uint64_t checksum = entry.run(iterations);
         const auto end = std::chrono::steady_clock::now();
-        if (checksum != expected)
-          throw std::runtime_error("non-deterministic workload");
+        if (checksum != expected) {
+          std::cerr << "non-deterministic workload\n";
+          return 1;
+        }
         benchmark_sink = benchmark_sink ^ checksum;
         samples.push_back(
             std::chrono::duration<double, std::nano>(end - begin).count() /
@@ -82,9 +92,11 @@ int main(int argc, char** argv) {
                 << std::fixed << std::setprecision(2)
                 << samples[samples.size() / 2] << ',' << expected << '\n';
     }
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
   }
+#endif
   return 0;
 }

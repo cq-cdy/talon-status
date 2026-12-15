@@ -154,9 +154,17 @@ template <typename... Args>
 std::string MakeMessageImpl(std::false_type, const Args&... args) {
   std::ostringstream stream;
   stream.imbue(std::locale::classic());
-  stream.exceptions(std::ios::badbit | std::ios::failbit);
   // List-initialization sequences stream insertion in argument order in C++11.
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+  stream.exceptions(std::ios::badbit | std::ios::failbit);
   const int sequence[] = {0, (AppendMessage(stream, args), 0)...};
+#else
+  // Even a caller built with -fno-exceptions can link to a throwing iostream
+  // implementation. Stop at the first failed insertion and discard the prefix.
+  const int sequence[] = {
+      0, (stream.fail() ? 0 : (AppendMessage(stream, args), 0))...};
+  if (stream.fail()) return "(format error)";
+#endif
   (void)sequence;
   return stream.str();
 }

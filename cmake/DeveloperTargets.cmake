@@ -60,6 +60,24 @@ if(TALON_STATUS_BUILD_TESTS)
     talon_status_test_target(talon_${test_name}_test)
     add_test(NAME "talon.${test_name}" COMMAND talon_${test_name}_test)
   endforeach()
+  # Exercise a real no-exceptions consumer independently of the host flags.
+  # No compile option or standard library setting escapes this executable.
+  if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(talon_no_exceptions_test tests/no_exceptions_test.cc)
+    talon_status_test_target(talon_no_exceptions_test)
+    if(MSVC)
+      target_compile_options(talon_no_exceptions_test PRIVATE /EHs-c-)
+      target_compile_definitions(talon_no_exceptions_test PRIVATE _HAS_EXCEPTIONS=0)
+    else()
+      target_compile_options(talon_no_exceptions_test PRIVATE -fno-exceptions)
+    endif()
+    add_test(NAME talon.no_exceptions COMMAND talon_no_exceptions_test)
+    foreach(misuse IN ITEMS construct_ok assign_ok replace_error value deref arrow)
+      add_test(NAME talon.no_exceptions.${misuse}
+        COMMAND talon_no_exceptions_test "${misuse}")
+    endforeach()
+  endif()
+
   # libstdc++ uses dynamic_cast when installing a custom numpunct facet.
   # Keep RTTI local to the fixture, even when testing Talon with -fno-rtti.
   target_sources(talon_status_test PRIVATE tests/grouped_locale.cc)

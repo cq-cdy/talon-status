@@ -6,6 +6,8 @@
 #include <exception>
 #include <iostream>
 
+#include "talon/config.h"
+
 namespace talon_test {
 inline void Check(bool condition, const char* expression, const char* file,
                   int line) {
@@ -14,6 +16,7 @@ inline void Check(bool condition, const char* expression, const char* file,
     std::abort();
   }
 }
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
 template <typename E, typename F>
 void CheckThrows(F function) {
   try {
@@ -30,6 +33,7 @@ void CheckThrows(F function) {
   std::cerr << "Expected exception was not thrown\n";
   std::abort();
 }
+#endif
 }  // namespace talon_test
 
 #define CHECK(...) \

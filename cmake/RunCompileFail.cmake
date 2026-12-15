@@ -5,7 +5,6 @@ if(NOT expectation)
   message(FATAL_ERROR "Compile-fail test requires // EXPECT: diagnostic regex: ${TALON_TEST_SOURCE}")
 endif()
 string(REGEX REPLACE "^// EXPECT: " "" expectation "${expectation}")
-file(STRINGS "${TALON_TEST_SOURCE}" no_exceptions REGEX "^// NO_EXCEPTIONS" LIMIT_COUNT 1)
 file(STRINGS "${TALON_TEST_SOURCE}" traditional_msvc
   REGEX "^// TRADITIONAL_MSVC" LIMIT_COUNT 1)
 get_filename_component(test_name "${TALON_TEST_SOURCE}" NAME_WE)
@@ -15,7 +14,6 @@ talon_require_success("Configure ${test_name}"
   ${talon_nested_configure_args}
   "-DTALON_INCLUDE_DIR=${TALON_SOURCE_DIR}/include"
   "-DTALON_TEST_SOURCE=${TALON_TEST_SOURCE}"
-  "-DTALON_NO_EXCEPTIONS=${no_exceptions}"
   "-DTALON_TRADITIONAL_MSVC=${traditional_msvc}")
 talon_require_success("Compiler baseline for ${test_name}"
   "${CMAKE_COMMAND}" --build "${test_build}" ${talon_nested_build_args} --target baseline)

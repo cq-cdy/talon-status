@@ -46,9 +46,14 @@ talon::StatusOr<int> Consume(talon::StatusOr<int> input) {
 }  // namespace
 
 void* operator new(std::size_t size) {
-  if (fail_allocations) throw std::bad_alloc();
-  void* memory = std::malloc(size == 0 ? 1 : size);
-  if (memory == nullptr) throw std::bad_alloc();
+  void* memory = fail_allocations ? nullptr : std::malloc(size == 0 ? 1 : size);
+  if (memory == nullptr) {
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+    throw std::bad_alloc();
+#else
+    std::abort();
+#endif
+  }
   return memory;
 }
 void* operator new[](std::size_t size) { return ::operator new(size); }
@@ -72,22 +77,26 @@ int main() {
   }
   const talon::Status long_error = LongError();
   talon::StatusOr<std::string> aliased_error(LongError());
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   {
     FailAllocations fail;
     talon_test::CheckThrows<std::bad_alloc>(
         [&] { aliased_error = aliased_error.status().message(); });
     CHECK_EQ(aliased_error.status(), long_error);
   }
+#endif
   aliased_error = aliased_error.status().message();
   CHECK_EQ(*aliased_error, long_error.message());
 
   talon::StatusOr<int> input = LongError();
   {
     FailAllocations fail;
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
     talon_test::CheckThrows<std::bad_alloc>([&] { (void)Borrow(input); });
     CHECK_EQ(input.status(), long_error);
     talon_test::CheckThrows<std::bad_alloc>([&] { (void)input.value(); });
     CHECK_EQ(input.status(), long_error);
+#endif
     CHECK_EQ(*Borrow(success), 17);
     CHECK_EQ(*Consume(success), 17);
     const auto output = Consume(std::move(input));
@@ -96,8 +105,9 @@ int main() {
     CHECK(input.status().message().empty());
   }
 
-  talon::Status destination = talon::InternalError("old status");
-  const talon::Status original = destination;
+  const talon::Status original = talon::InternalError("old status");
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+  talon::Status destination = original;
   {
     FailAllocations fail;
     talon_test::CheckThrows<std::bad_alloc>([&] { destination = long_error; });
@@ -105,6 +115,7 @@ int main() {
     talon_test::CheckThrows<std::bad_alloc>(
         [&] { talon::Status copy(long_error); });
   }
+#endif
   {
     talon::StatusOr<Counted> value(talon::in_place, 17);
     talon::StatusOr<Counted> error(original);
@@ -112,6 +123,7 @@ int main() {
     CHECK_EQ(Counted::live, 1);
     {
       FailAllocations fail;
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
       talon_test::CheckThrows<std::bad_alloc>([&] { value = long_error; });
       CHECK(value.ok());
       CHECK_EQ(value->number, 17);
@@ -126,6 +138,7 @@ int main() {
       talon_test::CheckThrows<std::bad_alloc>(
           [&] { talon::StatusOr<Counted> copy(long_result); });
       CHECK_EQ(Counted::live, 1);
+#endif
       // Success construction, move-error commits and error-to-value transitions
       // need no library-side allocation when T itself does not allocate.
       error = value;

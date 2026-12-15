@@ -43,7 +43,10 @@ class Token {
  private:
   Trace* Transfer() {
     CHECK(self_ == this && trace_ != nullptr);
-    if (++trace_->moves == trace_->throw_on) throw MoveFailure();
+    ++trace_->moves;
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+    if (trace_->moves == trace_->throw_on) throw MoveFailure();
+#endif
     Trace* owner = trace_;
     trace_ = nullptr;
     return owner;
@@ -86,6 +89,7 @@ void CheckMoveFailures() {
   Run(baseline, 31, 31, "");
   CHECK_EQ(baseline.releases, 1);
   CHECK(baseline.moves >= 31);
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
   // Calibrate for the actual language mode and copy elision policy.
   for (int move = 1; move <= baseline.moves; ++move) {
     Trace trace;
@@ -94,6 +98,7 @@ void CheckMoveFailures() {
     CHECK_EQ(trace.moves, move);
     CHECK_EQ(trace.releases, 1);
   }
+#endif
 }
 
 void CheckPath(int steps, int fail_at, int bytes) {

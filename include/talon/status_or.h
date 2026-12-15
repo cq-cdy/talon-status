@@ -2,6 +2,7 @@
 #ifndef TALON_STATUS_OR_H_
 #define TALON_STATUS_OR_H_
 
+#include <cstdlib>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -95,7 +96,11 @@ struct IsAssignableValueSource<T, U, true> : std::is_assignable<T&, U> {};
 template <typename S>
 S&& CheckError(S&& status) {
   if (status.ok()) {
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
     throw std::invalid_argument("StatusOr error must not be OK");
+#else
+    std::abort();
+#endif
   }
   return std::forward<S>(status);
 }
@@ -223,7 +228,13 @@ class StatusOr
 
  private:
   void CheckValue() const {
-    if (!ok()) throw BadStatusOrAccess(data_.error());
+    if (ok()) return;
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+    throw BadStatusOrAccess(data_.error());
+#else
+    // There is no live T to return. This must also hold under NDEBUG.
+    std::abort();
+#endif
   }
 
   // Leave the primary diagnostic for an invalid T to the public assertion.

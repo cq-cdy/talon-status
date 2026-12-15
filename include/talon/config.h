@@ -10,8 +10,13 @@
 #if TALON_STATUS_INTERNAL_LANGUAGE < 201103L
 #error "talon-status requires C++11 or later"
 #endif
-#if !defined(__cpp_exceptions) && !defined(__EXCEPTIONS) && !defined(_CPPUNWIND)
-#error "talon-status requires C++ exceptions enabled"
+// Follow the consuming translation unit. Never turn exceptions on for it.
+#if defined(_MSC_VER) && defined(_HAS_EXCEPTIONS) && !_HAS_EXCEPTIONS
+#define TALON_STATUS_INTERNAL_HAS_EXCEPTIONS 0
+#elif defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#define TALON_STATUS_INTERNAL_HAS_EXCEPTIONS 1
+#else
+#define TALON_STATUS_INTERNAL_HAS_EXCEPTIONS 0
 #endif
 
 #endif  // TALON_CONFIG_H_

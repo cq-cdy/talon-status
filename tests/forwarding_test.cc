@@ -90,7 +90,9 @@ struct Job {
     value = transform(value);
   }
   explicit Job(Owner&& source) : owner(std::move(source)) {
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
     if (owner->reject) throw Rejected();
+#endif
   }
   Job& operator=(Owner&& source) {
     owner = std::move(source);
@@ -121,9 +123,10 @@ talon::StatusOr<Owner> Dispatch(const talon::Status& gate, Args&&... args) {
 
 void CheckOwnership(int iteration) {
   int releases = 0;
-  Owner owner(new Resource(releases));
   const auto error = talon::DataLossError(std::string("x\0y", 3));
   talon::StatusOr<Job> state(error);
+#if TALON_STATUS_INTERNAL_HAS_EXCEPTIONS
+  Owner owner(new Resource(releases));
   owner->reject = true;
   // Construction takes ownership and then throws. The source is consumed,
   // the partial object releases it, and the original error must survive.
@@ -131,6 +134,12 @@ void CheckOwnership(int iteration) {
   CHECK(!owner);
   CHECK_EQ(releases, 1);
   CHECK_EQ(state.status(), error);
+#else
+  state = Owner(new Resource(releases));
+  state = error;
+  CHECK_EQ(releases, 1);
+  CHECK_EQ(state.status(), error);
+#endif
 
   state = Owner(new Resource(releases));
   Resource* address = state->owner.get();
