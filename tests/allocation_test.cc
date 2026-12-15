@@ -5,7 +5,7 @@
 #include <string>
 #include <utility>
 
-#include "talon/status_or.h"
+#include "talon/status_macros.h"
 #include "test.h"
 
 namespace {
@@ -25,6 +25,24 @@ struct Counted {
   int number;
 };
 int Counted::live = 0;
+
+talon::Status LongError() {
+  std::string message(8192, 'x');
+  // A mutable access makes the old libstdc++ copy-on-write ABI allocate on
+  // the next copy as well. Move directly into each source under test.
+  message[4096] = '\0';
+  return talon::Status(talon::StatusCode::kNotFound, std::move(message));
+}
+
+talon::StatusOr<int> Borrow(const talon::StatusOr<int>& input) {
+  TALON_RETURN_IF_ERROR(input);
+  return *input;
+}
+
+talon::StatusOr<int> Consume(talon::StatusOr<int> input) {
+  TALON_ASSIGN_OR_RETURN(int value, std::move(input));
+  return value;
+}
 }  // namespace
 
 void* operator new(std::size_t size) {
@@ -52,7 +70,32 @@ int main() {
     CHECK(success.status()
               .ok());  // First successful status() is allocation-free.
   }
-  const talon::Status long_error = talon::NotFoundError(std::string(8192, 'x'));
+  const talon::Status long_error = LongError();
+  talon::StatusOr<std::string> aliased_error(LongError());
+  {
+    FailAllocations fail;
+    talon_test::CheckThrows<std::bad_alloc>(
+        [&] { aliased_error = aliased_error.status().message(); });
+    CHECK_EQ(aliased_error.status(), long_error);
+  }
+  aliased_error = aliased_error.status().message();
+  CHECK_EQ(*aliased_error, long_error.message());
+
+  talon::StatusOr<int> input = LongError();
+  {
+    FailAllocations fail;
+    talon_test::CheckThrows<std::bad_alloc>([&] { (void)Borrow(input); });
+    CHECK_EQ(input.status(), long_error);
+    talon_test::CheckThrows<std::bad_alloc>([&] { (void)input.value(); });
+    CHECK_EQ(input.status(), long_error);
+    CHECK_EQ(*Borrow(success), 17);
+    CHECK_EQ(*Consume(success), 17);
+    const auto output = Consume(std::move(input));
+    CHECK_EQ(output.status(), long_error);
+    CHECK_EQ(input.status().code(), long_error.code());
+    CHECK(input.status().message().empty());
+  }
+
   talon::Status destination = talon::InternalError("old status");
   const talon::Status original = destination;
   {
@@ -65,7 +108,7 @@ int main() {
   {
     talon::StatusOr<Counted> value(talon::in_place, 17);
     talon::StatusOr<Counted> error(original);
-    talon::StatusOr<Counted> long_result(long_error);
+    talon::StatusOr<Counted> long_result(LongError());
     CHECK_EQ(Counted::live, 1);
     {
       FailAllocations fail;

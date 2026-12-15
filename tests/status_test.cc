@@ -3,6 +3,7 @@
 
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -12,6 +13,10 @@
 #endif
 
 #include "test.h"
+
+namespace talon_test {
+std::locale MakeGroupedLocale(const std::locale& base);
+}  // namespace talon_test
 
 namespace {
 struct Item {
@@ -34,10 +39,6 @@ struct StreamMode {};
 std::ostream& operator<<(std::ostream& stream, const StreamMode&) {
   return stream;
 }
-struct GroupedNumbers : std::numpunct<char> {
-  char do_thousands_sep() const override { return '_'; }
-  std::string do_grouping() const override { return "\3"; }
-};
 
 template <typename T>
 void CheckIntegral(T value) {
@@ -86,7 +87,7 @@ void TestDirectMessageEquivalence() {
   CHECK_EQ(talon::InternalError(std::string("a\0b", 3), '\0', -42).message(),
            std::string("a\0b\0-42", 7));
   const std::locale original = std::locale();
-  std::locale::global(std::locale(original, new GroupedNumbers));
+  std::locale::global(talon_test::MakeGroupedLocale(original));
   const std::string direct = talon::InternalError("n=", 1234567).message();
   const std::string fallback = talon::InternalError(Item{1234567}).message();
   std::locale::global(original);

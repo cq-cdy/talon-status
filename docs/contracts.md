@@ -1,6 +1,6 @@
 # 公共接口与安全契约
 
-本文描述本项目 0.1.0 的接口，不把 Abseil 或原生 expected 的所有能力自动视为 Talon 能力。所有说明同时适用于两个后端，另有说明除外。
+本文描述 Talon 自身的接口及可选的 Abseil 互操作边界。C++11 至 C++23 使用同一套结果存储。
 
 ## Status
 
@@ -43,7 +43,7 @@ std::string/string_view 保留完整长度与嵌入 NUL；char 指针读到第�
 
 ## StatusOr<T>
 
-公共类型是包装类，`value_type=T`，`error_type=Status`。标准后端私有成员是真实 `std::expected<T, Status>`；没有向 namespace std 注入任何类型，也不暴露可修改原生存储。
+公共类型是包装类，`value_type=T`，`error_type=Status`。类型只通过公开访问器暴露值或只读错误，内部存储不构成公共接口。
 
 | 操作 | 契约 |
 |---|---|
@@ -57,9 +57,9 @@ std::string/string_view 保留完整长度与嵌入 NUL；char 指针读到第�
 | status && | 按值返回并可移动错误；源错误保留码，消息清空 |
 | status const&& | 按值复制，避免从 const 临时结果返回成员引用 |
 | value、operator* | 提供 T&、const T&、T&&、const T&& 四种重载；移动由调用方决定 |
-| operator-> | 返回值对象地址（std::addressof），支持 T 自定义 operator& |
+| operator-> | 返回构造时取得的真实地址，支持 T 自定义 operator& |
 
-没有 bool 转换，没有跨 `StatusOr<U>` 的自动转换。原生 `std::expected`/`std::unexpected`/标准标记对象不能直接作为值构造或赋值源，防止 greedy T（例如 std::any）被底层特殊重载误解为状态传播。需要把这类对象存为值时，使用 `talon::in_place` 或先显式构造 T，再赋值。嵌套 Talon 结果同样使用 in_place。
+没有 bool 转换，没有跨 `StatusOr<U>` 的自动转换。嵌套 Talon 结果时使用 `talon::in_place`。即使 T 有能接受任意参数的构造器，Status 和传播宏的错误代理也不会误入普通值构造路径。其他库的结果类型按普通值处理，不会自动传播其中的错误。
 
 失败时 `value()`、`*`、`->` 全部抛 `BadStatusOrAccess`（派生自 logic_error，提供 status()）。异常对象本身需要分配消息，内存不足可能先抛 bad_alloc。合法访问后的引用/指针只在所引用的 T 仍存活时有效；结果赋值、移动或销毁可能改变值或终止其生命周期。对临时结果的引用访问不延长结果寿命。
 
@@ -67,9 +67,9 @@ std::string/string_view 保留完整长度与嵌入 NUL；char 指针读到第�
 
 内联存储遵守 T 的对齐要求。C++11/14 动态分配超对齐的 StatusOr 时，调用方须使用满足该对齐的分配方式；库不替调用方实现 aligned new。本地超对齐回归使用栈对象，sanitizer 的工具链限制另见验证报告。
 
-T 必须是完整、非 cv、非数组的对象类型，析构不得抛异常。拒绝 void、T&、const T、volatile T、Status、talon::in_place_t、可见的 std::in_place_t/std::unexpect_t/std::unexpected 特化；头内 static_assert 给出诊断。无需值时返回 Status，需要借用时可使用指针或 reference_wrapper 并自行管理被引用对象寿命。C++11/14 中不可复制也不可移动的结果不能从函数按值返回，这是语言规则；本地 in_place 构造可用，C++17 的强制复制消除允许相应 prvalue 返回，不保证命名 NRVO。
+T 必须是完整、非 cv、非数组的对象类型，析构不得抛异常。拒绝 void、T&、const T、volatile T、Status、talon::in_place_t、C++17 起的 std::in_place_t；头内 static_assert 给出诊断。无需值时返回 Status，需要借用时可使用指针或 reference_wrapper 并自行管理被引用对象寿命。C++11/14 中不可复制也不可移动的结果不能从函数按值返回，这是语言规则；本地 in_place 构造可用，C++17 的强制复制消除允许相应 prvalue 返回，不保证命名 NRVO。
 
-复制构造要求 T 可复制；复制赋值同时要求可复制构造和赋值。移动构造/赋值采用相应要求；若默认移动被删除，语言可能回退到可用的 const 复制。因此 traits 与真实调用能力一致，而不是机械令包装的所有移动 traits 等于 T。特殊成员对照 std::expected 实测，不承诺平凡性或大小一致。
+复制构造要求 T 可复制；复制赋值同时要求可复制构造和赋值。移动构造/赋值采用相应要求；若默认移动被删除，语言可能回退到可用的 const 复制。因此 traits 与真实调用能力一致，而不是机械令包装的所有移动 traits 等于 T。测试分别检查构造、赋值及其异常规格。
 
 移动构造在 T 的移动构造无抛出时 noexcept，移动赋值还要求 T 的移动赋值无抛出；右值回退到复制时以实际复制路径为准。in_place/值构造以 T 的对应构造 traits 决定 noexcept。复制、消息生成、错误验证、转换和 value 访问不承诺 noexcept；普通值赋值也未额外声明条件 noexcept。
 
@@ -84,7 +84,9 @@ T 必须是完整、非 cv、非数组的对象类型，析构不得抛异常。
 | 构造 T 失败 | 未构造成功的 T 不调用析构；已构造的库成员正常清理 |
 | 从源移动失败 | 目标保持上述不变量；源 T 的内容遵从 T 的移动保证 |
 
-不存在额外的 valueless 状态。兼容层使用 union 内联存储、始终活跃的 Status 和每次 placement-new 返回的指针，后续访问/析构使用该指针，适用于 C++11 的较严格对象替换规则（见 [P0137R1](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2016/p0137r1.html) 中 const 成员示例）。共享 OK 使用无析构、无堆分配的静态存储，可在全局析构时访问。
+不存在额外的 valueless 状态。值和错误各有独立的内联空间，稳定状态下仅其中一个对象存活。值指针为空表示错误，否则指向最近一次 placement new 构造的 T。每次重建都保留新指针，以支持含 const 或引用成员的 T。错误转值时，先在独立空间构造 T，成功后再析构原 Status，因此 `result = result.status().message()` 可将消息复制为自有 string。若 T 只借用了原消息的地址，原消息析构后借用失效。错误状态的引用也不能跨状态切换保留。
+
+共享 OK 使用无析构、无堆分配的静态存储，可在全局析构时访问。
 
 ## 宏
 
@@ -140,4 +142,4 @@ ASSIGN 总是从内部结果的右值提取 T。若 T 显式删除移动构造�
 
 库不创建线程、锁或异步回调。不同对象可独立使用；同一对象可并发只读（T 自身的 const 访问也必须安全），与写入/移动/析构并发需要调用方同步。引用不会延长对象寿命。T 的构造/赋值/析构及流插入器是用户代码，不能在构造或状态切换未完成时重入访问同一个结果对象；库不承诺中间状态可观察。共享 OK 的首次初始化依赖标准 C++11 线程安全静态初始化，不支持禁用该语言保证的编译选项。
 
-所有交换 StatusOr 的翻译单元必须一致配置语言标准、编译器/标准库、后端和影响定义的宏。AUTO 在混合标准 TU 中可能选不同布局；这违反 ODR，链接器通常不会诊断。无跨后端/版本/标准库 ABI 稳定承诺。兼容后端的 Status 和存储指针使布局可能更大；不承诺平凡复制、constexpr、零开销或特定性能。
+所有交换 StatusOr 的翻译单元应使用相同版本、语言标准、编译器和标准库 ABI，并统一影响定义的宏。单一存储实现消除了因自动选择实现而产生的布局差异，仍不承诺跨版本、跨标准或跨工具链 ABI 兼容。结果中保存了指向自身内联空间的指针，禁止用 memcpy 或 memmove 搬迁。请使用类型提供的复制、移动或原位构造。对象大小和性能取决于 T、对齐和工具链。

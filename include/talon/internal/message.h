@@ -133,14 +133,13 @@ AppendDirect(std::string& output, T value) {
   // One more digit than digits10, a sign, and a spare byte; independent of
   // CHAR_BIT and the platform's integer widths.
   char digits[std::numeric_limits<Unsigned>::digits10 + 3];
-  char* const end = digits + sizeof(digits);
-  char* position = end;
+  std::size_t position = sizeof(digits);
   do {
-    *--position = static_cast<char>('0' + magnitude % 10);
+    digits[--position] = static_cast<char>('0' + magnitude % 10);
     magnitude = static_cast<Unsigned>(magnitude / 10);
   } while (magnitude != 0);
-  if (negative) *--position = '-';
-  output.append(position, static_cast<std::size_t>(end - position));
+  if (negative) digits[--position] = '-';
+  output.append(digits + position, sizeof(digits) - position);
 }
 
 template <typename... Args>

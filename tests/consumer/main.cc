@@ -1,7 +1,6 @@
 // Copyright 2026 Talon Status Contributors. SPDX-License-Identifier: Apache-2.0
+#include "api.h"
 #include "talon/status_macros_short.h"
-
-talon::StatusOr<int> ConsumerValue();
 
 talon::Status CheckConsumer() {
   ASSIGN_OR_RETURN(int value, ConsumerValue());

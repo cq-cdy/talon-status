@@ -9,6 +9,7 @@
 
 #include "talon/config.h"
 #include "talon/internal/message.h"
+#include "talon/status_fwd.h"
 
 namespace talon {
 
@@ -68,8 +69,9 @@ inline const char* StatusCodeToString(StatusCode code) noexcept {
       return "DATA_LOSS";
     case StatusCode::kUnauthenticated:
       return "UNAUTHENTICATED";
+    default:
+      return "UNKNOWN";
   }
-  return "UNKNOWN";
 }
 
 class Status {

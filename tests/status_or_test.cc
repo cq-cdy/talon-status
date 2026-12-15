@@ -8,6 +8,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "test.h"
 
@@ -15,9 +16,7 @@ namespace {
 using talon::StatusOr;
 
 struct CheckStatusAtExit {
-  // Keep the successful result alive across main and static teardown. This also
-  // avoids GCC12's O3 false positive for a local expected in this destructor;
-  // tests/toolchain/gcc12_expected_warning.cc reproduces it without Talon.
+  // Keep the successful result alive across main and static teardown.
   CheckStatusAtExit() : success(7) {}
   ~CheckStatusAtExit() {
     CHECK(success.status().ok());
@@ -220,75 +219,9 @@ static_assert(!std::is_nothrow_move_constructible<StatusOr<Tracked>>::value &&
                   !std::is_nothrow_move_assignable<StatusOr<Tracked>>::value,
               "throwing moves must not be declared noexcept");
 
-#if TALON_STATUS_HAS_STD_EXPECTED
-struct GreedyValue {
-  GreedyValue() : converted(false) {}
-  GreedyValue(const GreedyValue&) = default;
-  GreedyValue(GreedyValue&&) = default;
-  GreedyValue& operator=(const GreedyValue&) = default;
-  GreedyValue& operator=(GreedyValue&&) = default;
-  template <typename U>
-  explicit GreedyValue(U&&) : converted(true) {}
-  bool converted;
-};
-
-// Regression: direct native-result assignment must not bypass CheckError via
-// std::expected's unexpected/copy assignment overloads when T accepts anything.
-static_assert(!std::is_constructible<StatusOr<GreedyValue>,
-                                     std::unexpected<talon::Status>>::value,
-              "native error wrappers are not implicit value sources");
-static_assert(!std::is_assignable<StatusOr<GreedyValue>&,
-                                  std::unexpected<talon::Status>>::value,
-              "native errors must not create a failed result with OK status");
-static_assert(!std::is_constructible<StatusOr<GreedyValue>,
-                                     std::expected<int, talon::Status>>::value,
-              "native expected is not an implicit value source");
-static_assert(!std::is_assignable<StatusOr<GreedyValue>&,
-                                  std::expected<int, talon::Status>>::value,
-              "native expected assignment must not replace wrapper state");
-
-void TestNativeResultAsExplicitValue() {
-  std::unexpected<talon::Status> error(talon::OkStatus());
-  StatusOr<GreedyValue> result(talon::in_place, error);
-  CHECK(result.ok() && result->converted);
-  result = GreedyValue(error);
-  CHECK(result.ok() && result->converted);
-  std::expected<int, talon::Status> native(std::unexpect, talon::OkStatus());
-  result = GreedyValue(native);
-  CHECK(result.ok() && result->converted);
-  StatusOr<std::expected<int, talon::Status>> nested(talon::in_place, 7);
-  CHECK(nested.ok() && nested->has_value());
-  CHECK_EQ(nested->value(), 7);
-}
-
-template <typename T>
-void CompareStandardTraits() {
-  typedef StatusOr<T> Result;
-  typedef std::expected<T, talon::Status> Expected;
-  static_assert(std::is_copy_constructible<Result>::value ==
-                    std::is_copy_constructible<Expected>::value,
-                "copy ctor parity");
-  static_assert(std::is_move_constructible<Result>::value ==
-                    std::is_move_constructible<Expected>::value,
-                "move ctor parity");
-  static_assert(std::is_copy_assignable<Result>::value ==
-                    std::is_copy_assignable<Expected>::value,
-                "copy assign parity");
-  static_assert(std::is_move_assignable<Result>::value ==
-                    std::is_move_assignable<Expected>::value,
-                "move assign parity");
-  static_assert(std::is_nothrow_move_constructible<Result>::value ==
-                    std::is_nothrow_move_constructible<Expected>::value,
-                "move noexcept parity");
-  static_assert(std::is_nothrow_move_assignable<Result>::value ==
-                    std::is_nothrow_move_assignable<Expected>::value,
-                "assign noexcept parity");
-}
-#endif
-
 #if defined(_MSC_VER)
 #pragma warning(push)
-// Instantiating the compatibility union with the deliberately over-aligned
+// Instantiating the result storage with the deliberately over-aligned
 // test value triggers C4324 by design; the runtime assertion verifies it.
 #pragma warning(disable : 4324)
 #endif
@@ -449,6 +382,105 @@ void TestReconstructedSubobjects() {
   }
 }
 
+// Values and errors may be subobjects of the very result being replaced.
+void TestAliasedTransitions() {
+  struct Detail {
+    talon::Status error;
+  };
+  for (const std::string& message :
+       {std::string(), std::string("a\0b", 3), std::string(8192, 'z')}) {
+    const talon::Status error = talon::InternalError(message);
+    StatusOr<std::string> value(error);
+    value = value.status();
+    CHECK_EQ(value.status(), error);
+    value = value.status().message();
+    CHECK_EQ(*value, message);
+
+    StatusOr<Detail> source(Detail{error});
+    source = source->error;
+    CHECK_EQ(source.status(), error);
+    source = Detail{error};
+    source = std::move(source->error);
+    CHECK_EQ(source.status(), error);
+    source = Detail{talon::OkStatus()};
+    talon_test::CheckThrows<std::invalid_argument>(
+        [&] { source = source->error; });
+    CHECK(source.ok() && source->error.ok());
+  }
+}
+
+// Compare against a separate model after every operation, including the
+// state of the source after a move. Vector growth also relocates both states.
+void TestContainerTransitions() {
+  struct Model {
+    int value;
+    talon::Status error;
+  };
+  std::vector<StatusOr<Tracked>> results;
+  std::vector<Model> model;
+  const int count = 17;
+  for (int i = 0; i < count; ++i) {
+    if (i % 2 == 0) {
+      results.emplace_back(talon::in_place, i);
+      model.push_back(Model{i, talon::OkStatus()});
+    } else {
+      const auto error = talon::DataLossError("initial", i);
+      results.emplace_back(error);
+      model.push_back(Model{0, error});
+    }
+  }
+  std::uint32_t seed = 42;
+  for (int step = 0; step < 4096; ++step) {
+    seed = seed * 1664525U + 1013904223U;
+    const unsigned dst = (seed >> 16) % count;
+    const unsigned src = (seed >> 8) % count;
+    switch (seed % 5) {
+      case 0:
+        results[dst] = Tracked(step);
+        model[dst] = Model{step, talon::OkStatus()};
+        break;
+      case 1: {
+        const talon::Status error(
+            static_cast<talon::StatusCode>(1 + step % 16),
+            std::string("x\0", 2) + std::string(step % 128, 'y'));
+        results[dst] = error;
+        model[dst].error = error;
+        break;
+      }
+      case 2:
+        results[dst] = results[src];
+        model[dst] = model[src];
+        break;
+      case 3:
+        results[dst] = std::move(results[src]);
+        if (dst != src) {
+          model[dst] = model[src];
+          if (model[src].error.ok()) {
+            model[src].value = -1;
+          } else {
+            model[src].error = talon::Status(model[src].error.code(), "");
+          }
+        }
+        break;
+      default:
+        if (src != dst) {
+          std::swap(results[dst], results[src]);
+          std::swap(model[dst], model[src]);
+        }
+    }
+    int live = 0;
+    for (int i = 0; i < count; ++i) {
+      CHECK_EQ(results[i].ok(), model[i].error.ok());
+      CHECK_EQ(results[i].status(), model[i].error);
+      if (results[i].ok()) {
+        CHECK_EQ(results[i]->value, model[i].value);
+        ++live;
+      }
+    }
+    CHECK_EQ(Tracked::live, live);
+  }
+}
+
 void TestThrowingLifetimes() {
   CHECK_EQ(Tracked::live, 0);
   Tracked::fail = Tracked::kConstruct;
@@ -504,20 +536,11 @@ void TestThrowingLifetimes() {
 }  // namespace
 
 int main() {
-#if TALON_STATUS_HAS_STD_EXPECTED
-  TestNativeResultAsExplicitValue();
-  CompareStandardTraits<int>();
-  CompareStandardTraits<std::unique_ptr<int>>();
-  CompareStandardTraits<CopyOnly>();
-  CompareStandardTraits<CopyConstructOnly>();
-  CompareStandardTraits<MoveConstructOnly>();
-  CompareStandardTraits<Immobile>();
-  CompareStandardTraits<AssignOnly>();
-  CompareStandardTraits<Tracked>();
-#endif
   TestBasicsAndAccess();
   TestStateTransitions();
   TestReconstructedSubobjects();
+  TestAliasedTransitions();
+  TestContainerTransitions();
   TestThrowingLifetimes();
   return 0;
 }

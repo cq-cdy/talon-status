@@ -15,14 +15,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-22.04, compiler: g++-12, standard: 11, backend: COMPAT, config: Debug}
-          - {os: ubuntu-22.04, compiler: g++-12, standard: 14, backend: COMPAT, config: Release}
-          - {os: ubuntu-22.04, compiler: g++-12, standard: 17, backend: COMPAT, config: Debug}
-          - {os: ubuntu-22.04, compiler: g++-12, standard: 20, backend: COMPAT, config: Release}
-          - {os: ubuntu-22.04, compiler: g++-12, standard: 23, backend: COMPAT, config: Release}
-          - {os: ubuntu-22.04, compiler: g++-12, standard: 23, backend: AUTO, config: Debug}
-          - {os: ubuntu-22.04, compiler: g++-12, standard: 23, backend: STD, config: Debug}
-          - {os: ubuntu-24.04, compiler: g++-14, standard: 23, backend: STD, config: Release}
+          - {os: ubuntu-22.04, compiler: g++-12, standard: 11, config: Debug}
+          - {os: ubuntu-22.04, compiler: g++-12, standard: 14, config: Release}
+          - {os: ubuntu-22.04, compiler: g++-12, standard: 17, config: Debug}
+          - {os: ubuntu-22.04, compiler: g++-12, standard: 20, config: Release}
+          - {os: ubuntu-22.04, compiler: g++-12, standard: 23, config: Release}
+          - {os: ubuntu-22.04, compiler: g++-12, standard: 23, config: Debug}
+          - {os: ubuntu-24.04, compiler: g++-14, standard: 23, config: Release}
     steps:
       - uses: actions/checkout@v4
       - name: Install selected compiler
@@ -37,23 +36,45 @@ jobs:
           -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
           -DCMAKE_BUILD_TYPE=${{ matrix.config }}
           -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }}
-          -DTALON_STATUS_BACKEND=${{ matrix.backend }}
           -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON
           -DTALON_STATUS_BUILD_BENCHMARKS=ON
           -DTALON_STATUS_STRICT_WARNINGS=ON
           -DCMAKE_DISABLE_FIND_PACKAGE_absl=TRUE
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --parallel 2
+      - name: Exercise deep graphs and long-running state transitions
+        if: matrix.compiler == 'g++-12' && matrix.standard == 23 && matrix.config == 'Release'
+        run: |
+          ulimit -s 262144
+          ./build/talon_call_chain_test --stress
+          ./build/talon_call_chain_line_test --stress
+          ./build/talon_propagation_test --stress
+          ./build/talon_forwarding_test --stress
+          ./build/talon_concurrency_test --stress
+
+      - name: Check optimized exception unwinding with GCC 12 ASan
+        if: matrix.compiler == 'g++-12' && matrix.standard == 17
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_CXX_COMPILER=g++-12 \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTALON_STATUS_CXX_STANDARD=17 \
+            -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_SANITIZERS=ON \
+            -DTALON_STATUS_STRICT_WARNINGS=ON
+          cmake --build build-asan --parallel 2 --target \
+            talon_call_chain_test talon_call_chain_line_test talon_forwarding_test
+          ulimit -s 262144
+          ./build-asan/talon_call_chain_test --stress
+          ./build-asan/talon_call_chain_line_test --stress
+          ./build-asan/talon_forwarding_test --stress
+        env:
+          ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
 
   clang:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {standard: 11, backend: COMPAT}
-          - {standard: 23, backend: AUTO}
-          - {standard: 23, backend: STD}
+        standard: [11, 23]
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -64,7 +85,6 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-18
           -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_BUILD_TYPE=Debug
           -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }}
-          -DTALON_STATUS_BACKEND=${{ matrix.backend }}
           -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON
           -DTALON_STATUS_BUILD_BENCHMARKS=ON
           -DTALON_STATUS_STRICT_WARNINGS=ON
@@ -78,9 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {standard: 11, backend: COMPAT}
-          - {standard: 23, backend: STD}
+        standard: [11, 23]
     steps:
       - uses: actions/checkout@v4
       - run: xcrun clang++ --version
@@ -88,7 +106,6 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_BUILD_TYPE=Release
           -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }}
-          -DTALON_STATUS_BACKEND=${{ matrix.backend }}
           -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON
           -DTALON_STATUS_BUILD_BENCHMARKS=ON
           -DTALON_STATUS_STRICT_WARNINGS=ON
@@ -102,9 +119,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {standard: 17, backend: COMPAT, config: Debug}
-          - {standard: 23, backend: AUTO, config: Release}
-          - {standard: 23, backend: STD, config: Release}
+          - {standard: 17, config: Debug}
+          - {standard: 23, config: Release}
     steps:
       - uses: actions/checkout@v4
       # VS 2022 supports /std:c++17 and /std:c++latest. CMake chooses the
@@ -112,7 +128,6 @@ jobs:
       - run: >-
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
           -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }}
-          -DTALON_STATUS_BACKEND=${{ matrix.backend }}
           -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON
           -DTALON_STATUS_BUILD_BENCHMARKS=ON
           -DTALON_STATUS_STRICT_WARNINGS=ON
@@ -121,7 +136,7 @@ jobs:
         if: matrix.config == 'Debug'
         run: >-
           ctest --test-dir build -C Debug --output-on-failure --parallel 2
-          -R '^talon\.(status_or|macros|macros_line|multitu|example|benchmark_smoke)$'
+          -R '^talon\.(status_or|macros|macros_line|concurrency|propagation|forwarding|multitu|example|benchmark_smoke)$'
       - name: Run complete Release test matrix
         if: matrix.config != 'Debug'
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --parallel 2
@@ -132,8 +147,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {backend: COMPAT, compiler: clang++-18, uar: 1}
-          - {backend: STD, compiler: g++-14, uar: 0}
+          - {compiler: clang++-18, uar: 1}
+          - {compiler: g++-14, uar: 0}
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -142,7 +157,6 @@ jobs:
       - run: >-
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
           -DCMAKE_BUILD_TYPE=Debug -DTALON_STATUS_CXX_STANDARD=23
-          -DTALON_STATUS_BACKEND=${{ matrix.backend }}
           -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_SANITIZERS=ON
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --parallel 2
@@ -160,7 +174,7 @@ jobs:
       - run: >-
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++-12
           -DCMAKE_BUILD_TYPE=Debug -DTALON_STATUS_CXX_STANDARD=11
-          -DTALON_STATUS_BACKEND=COMPAT -DTALON_STATUS_BUILD_TESTS=ON
+          -DTALON_STATUS_BUILD_TESTS=ON
           -DTALON_STATUS_COVERAGE=ON
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --parallel 2
@@ -170,7 +184,7 @@ jobs:
           gcovr --gcov-executable gcov-12 --root . --filter include/talon/ --exclude-unreachable-branches --print-summary --html-details coverage/index.html --xml coverage/coverage.xml
       - uses: actions/upload-artifact@v4
         with:
-          name: gcc12-compat-coverage
+          name: gcc12-coverage
           path: coverage/
 
   abseil:
@@ -178,9 +192,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {standard: 17, backend: COMPAT}
-          - {standard: 23, backend: STD}
+        standard: [17, 23]
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -197,7 +209,6 @@ jobs:
           -DCMAKE_PREFIX_PATH="${{ github.workspace }}/external/abseil-install"
           -DCMAKE_BUILD_TYPE=Debug
           -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }}
-          -DTALON_STATUS_BACKEND=${{ matrix.backend }}
           -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_WITH_ABSL=ON
           -DTALON_STATUS_ABSL_TESTS=ON -DTALON_STATUS_STRICT_WARNINGS=ON
       - run: cmake --build build --parallel 2

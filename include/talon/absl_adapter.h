@@ -145,20 +145,15 @@ struct StatusConversion<absl::Status, Status> {
 };
 
 template <>
-struct StatusConversion<absl::Status, absl::Status> {
-  static absl::Status Convert(absl::Status status) { return status; }
-};
-
-template <>
 struct ErrorReturnTarget<absl::Status> {
   typedef absl::Status status_type;
-  static absl::Status Make(absl::Status status) { return status; }
+  static absl::Status Make(absl::Status&& status) { return std::move(status); }
 };
 
 template <typename T>
 struct ErrorReturnTarget<absl::StatusOr<T> > {
   typedef absl::Status status_type;
-  static absl::StatusOr<T> Make(absl::Status status) {
+  static absl::StatusOr<T> Make(absl::Status&& status) {
     return absl::StatusOr<T>(std::move(status));
   }
 };

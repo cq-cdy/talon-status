@@ -61,9 +61,7 @@ int main(int argc, char** argv) {
                           {"custom_message", talon_bench::CustomMessage},
                           {"chain_success_64", talon_bench::ChainSuccess},
                           {"chain_failure_64", talon_bench::ChainFailure}};
-    std::cout << "backend,"
-              << (TALON_STATUS_USE_STD_EXPECTED ? "STD" : "COMPAT")
-              << "\ncase,iterations,repeats,median_ns_per_operation,checksum\n";
+    std::cout << "case,iterations,repeats,median_ns_per_operation,checksum\n";
     for (const Case& entry : cases) {
       const std::uint64_t expected =
           entry.run(iterations);  // Warm up and check determinism.

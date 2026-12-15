@@ -8,6 +8,7 @@
 #include "absl/strings/cord.h"
 #include "talon/absl_adapter.h"
 #include "talon/status_macros_short.h"
+#include "stress.h"
 #include "test.h"
 
 namespace {
@@ -407,19 +408,22 @@ void CheckCase(int depth, Phase phase, int failure, bool mixed, int root) {
 
 }  // namespace
 
-int main() {
-  // This is a bounded stack-depth test, not a guarantee of unlimited recursion.
-  const int depths[] = {0, 1, 2, 3, 16, 256};
+int main(int argc, char** argv) {
+  const bool stress = talon_test::StressRequested(argc, argv);
+  const int depths[] = {0, 1, 2, 3, 16, 256, 1023, 4095, 16383, 65535};
   for (const int depth : depths) {
+    if (depth > 256 && !stress) break;
     for (int root = 0; root != 4; ++root) {
       CheckCase(depth, kSuccess, 0, true, root);
       for (int level = 0; level <= depth; ++level) {
+        if (!talon_test::InjectAt(depth, level)) continue;
         CheckCase(depth, kEntryError, level, true, root);
         CheckCase(depth, kExitError, level, true, root);
       }
     }
     CheckCase(depth, kSuccess, 0, false, 0);
     for (int level = 0; level <= depth; ++level) {
+      if (!talon_test::InjectAt(depth, level)) continue;
       CheckCase(depth, kEntryError, level, false, 0);
       CheckCase(depth, kExitError, level, false, 0);
     }

@@ -2,7 +2,6 @@
 #ifndef TALON_STATUS_OR_H_
 #define TALON_STATUS_OR_H_
 
-#include <memory>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -10,10 +9,8 @@
 
 #include "talon/config.h"
 #include "talon/internal/special_members.h"
+#include "talon/internal/status_or_storage.h"
 #include "talon/status.h"
-#if !TALON_STATUS_USE_STD_EXPECTED
-#include "talon/internal/compat_storage.h"
-#endif
 
 namespace talon {
 
@@ -21,9 +18,6 @@ struct in_place_t {
   explicit constexpr in_place_t() {}
 };
 constexpr in_place_t in_place{};
-
-template <typename T>
-class StatusOr;
 
 class BadStatusOrAccess : public std::logic_error {
  public:
@@ -37,61 +31,41 @@ class BadStatusOrAccess : public std::logic_error {
 
 namespace internal {
 
-struct ErrorReturnTag {};
-template <typename T>
-struct IsStatusOr : std::false_type {};
-template <typename T>
-struct IsStatusOr<StatusOr<T>> : std::true_type {};
+template <typename SourceStatus>
+class ErrorReturn;
 
 template <typename T>
-struct IsExpectedTag : std::false_type {};
+struct IsReservedValue : std::false_type {};
+template <>
+struct IsReservedValue<Status> : std::true_type {};
+template <>
+struct IsReservedValue<in_place_t> : std::true_type {};
 #if TALON_STATUS_INTERNAL_LANGUAGE >= 201703L
 template <>
-struct IsExpectedTag<std::in_place_t> : std::true_type {};
-#endif
-#if TALON_STATUS_HAS_STD_EXPECTED
-template <>
-struct IsExpectedTag<std::unexpect_t> : std::true_type {};
-template <typename E>
-struct IsExpectedTag<std::unexpected<E>> : std::true_type {};
+struct IsReservedValue<std::in_place_t> : std::true_type {};
 #endif
 
-// expected's assignment overloads interpret native expected/unexpected inputs
-// as result state. Do not let a greedy T (e.g. any) accidentally select those
-// overloads instead of a value assignment. Use in_place or construct T
-// explicitly.
+// Nested results require in_place. Match the macro proxy directly so that
+// checking a value source does not require a complete definition of U.
 template <typename T>
-struct IsNativeResultSource : IsExpectedTag<T> {};
-#if TALON_STATUS_HAS_STD_EXPECTED
-template <typename V, typename E>
-struct IsNativeResultSource<std::expected<V, E>> : std::true_type {};
-#endif
+struct IsReservedSource : IsReservedValue<T> {};
+template <typename T>
+struct IsReservedSource<StatusOr<T>> : std::true_type {};
+template <typename S>
+struct IsReservedSource<ErrorReturn<S>> : std::true_type {};
 
 template <typename T>
 struct IsSupportedValue
     : std::integral_constant<
           bool, std::is_object<T>::value && !std::is_array<T>::value &&
                     !std::is_const<T>::value && !std::is_volatile<T>::value &&
-                    !std::is_same<T, Status>::value &&
-                    !std::is_same<T, in_place_t>::value &&
-                    !IsExpectedTag<T>::value &&
+                    !IsReservedValue<T>::value &&
                     std::is_nothrow_destructible<T>::value> {};
 
-template <typename U>
-struct IsRejectedValueSource
-    : std::integral_constant<
-          bool,
-          std::is_same<typename std::decay<U>::type, Status>::value ||
-              std::is_same<typename std::decay<U>::type, in_place_t>::value ||
-              IsStatusOr<typename std::decay<U>::type>::value ||
-              IsNativeResultSource<typename std::decay<U>::type>::value ||
-              std::is_base_of<ErrorReturnTag,
-                              typename std::decay<U>::type>::value> {};
-
-// Keep the standard type traits lazy. Some standard libraries recursively
-// inspect converting expected/any constructors even though native result types
-// have already been rejected by Talon's public contract.
-template <typename T, typename U, bool = !IsRejectedValueSource<U>::value>
+// Keep traits lazy so a greedy converting constructor cannot recursively
+// instantiate itself while overload resolution examines a reserved source.
+template <typename T, typename U,
+          bool = !IsReservedSource<typename std::decay<U>::type>::value>
 struct IsValueSource : std::false_type {};
 template <typename T, typename U>
 struct IsValueSource<T, U, true> : std::is_constructible<T, U> {};
@@ -118,11 +92,12 @@ struct IsAssignableValueSource : std::false_type {};
 template <typename T, typename U>
 struct IsAssignableValueSource<T, U, true> : std::is_assignable<T&, U> {};
 
-inline Status CheckError(Status status) {
+template <typename S>
+S&& CheckError(S&& status) {
   if (status.ok()) {
     throw std::invalid_argument("StatusOr error must not be OK");
   }
-  return status;
+  return std::forward<S>(status);
 }
 
 inline const Status& SharedOkStatus() noexcept {
@@ -134,18 +109,6 @@ inline const Status& SharedOkStatus() noexcept {
       ::new (static_cast<void*>(storage)) Status();
   return *status;
 }
-
-template <typename T>
-struct ResultStorage {
-  // Avoid instantiating a standard-library specialization with an illegal T;
-  // the public assertion supplies the primary diagnostic.
-  typedef typename std::conditional<IsSupportedValue<T>::value, T, int>::type V;
-#if TALON_STATUS_USE_STD_EXPECTED
-  typedef std::expected<V, Status> type;
-#else
-  typedef CompatStorage<V> type;
-#endif
-};
 
 }  // namespace internal
 
@@ -178,28 +141,15 @@ class StatusOr
                     std::is_constructible<Status, S&&>::value,
                 int>::type = 0>
   StatusOr(S&& status)  // Intentional implicit error conversion.
-      : data_(
-#if TALON_STATUS_USE_STD_EXPECTED
-            std::unexpect,
-#else
-            internal::ErrorTag(),
-#endif
-            internal::CheckError(std::forward<S>(status))) {
-  }
+      : data_(internal::ErrorTag(),
+              internal::CheckError(std::forward<S>(status))) {}
 
   template <typename... Args,
             typename std::enable_if<std::is_constructible<T, Args&&...>::value,
                                     int>::type = 0>
   explicit StatusOr(in_place_t, Args&&... args) noexcept(
       std::is_nothrow_constructible<T, Args&&...>::value)
-      : data_(
-#if TALON_STATUS_USE_STD_EXPECTED
-            std::in_place,
-#else
-            internal::ValueTag(),
-#endif
-            std::forward<Args>(args)...) {
-  }
+      : data_(internal::ValueTag(), std::forward<Args>(args)...) {}
 
   template <typename U, typename std::enable_if<
                             internal::IsImplicitValueSource<T, U&&>::value,
@@ -221,12 +171,7 @@ class StatusOr
           std::is_constructible<Status, S&&>::value,
       StatusOr&>::type
   operator=(S&& status) {
-    Status error = internal::CheckError(std::forward<S>(status));
-#if TALON_STATUS_USE_STD_EXPECTED
-    data_ = std::unexpected<Status>(std::move(error));
-#else
-    data_.AssignError(std::move(error));
-#endif
+    data_.AssignError(internal::CheckError(std::forward<S>(status)));
     return *this;
   }
 
@@ -234,11 +179,7 @@ class StatusOr
   typename std::enable_if<internal::IsAssignableValueSource<T, U&&>::value,
                           StatusOr&>::type
   operator=(U&& value) {
-#if TALON_STATUS_USE_STD_EXPECTED
-    data_ = std::forward<U>(value);
-#else
     data_.AssignValue(std::forward<U>(value));
-#endif
     return *this;
   }
 
@@ -271,15 +212,24 @@ class StatusOr
   const T& operator*() const& { return value(); }
   T&& operator*() && { return std::move(*this).value(); }
   const T&& operator*() const&& { return std::move(*this).value(); }
-  T* operator->() { return std::addressof(value()); }
-  const T* operator->() const { return std::addressof(value()); }
+  T* operator->() {
+    CheckValue();
+    return data_.ptr();
+  }
+  const T* operator->() const {
+    CheckValue();
+    return data_.ptr();
+  }
 
  private:
   void CheckValue() const {
     if (!ok()) throw BadStatusOrAccess(data_.error());
   }
 
-  typename internal::ResultStorage<T>::type data_;
+  // Leave the primary diagnostic for an invalid T to the public assertion.
+  typedef typename std::conditional<internal::IsSupportedValue<T>::value, T,
+                                    int>::type StoredValue;
+  internal::StatusOrStorage<StoredValue> data_;
 };
 
 }  // namespace talon

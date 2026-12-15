@@ -1,5 +1,6 @@
 // Copyright 2026 Talon Status Contributors. SPDX-License-Identifier: Apache-2.0
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -69,6 +70,41 @@ void TestEvaluationAndReturn() {
     CHECK_EQ(calls, 1);
     CHECK_EQ(after, successful);
   }
+}
+
+// A catch-all constructor must not turn a propagation proxy into a success.
+// Names in the caller's namespace must not affect library lookups.
+namespace host {
+namespace std {}
+struct Greedy {
+  template <typename U>
+  Greedy(U&&) {}
+};
+
+talon::StatusOr<Greedy> Propagate(const talon::Status& first,
+                                  const talon::StatusOr<int>& second) {
+  TALON_RETURN_IF_ERROR(first);
+  TALON_ASSIGN_OR_RETURN(int value, second);
+  return value;
+}
+}  // namespace host
+
+void TestGreedyValue() {
+  const auto error = talon::DataLossError("nested", '\0', "failure");
+  CHECK_EQ(host::Propagate(error, 42).status(), error);
+  CHECK_EQ(host::Propagate(talon::OkStatus(), error).status(), error);
+  CHECK(host::Propagate(talon::OkStatus(), 42).ok());
+  talon_test::CheckThrows<::std::invalid_argument>(
+      [] { (void)talon::StatusOr<host::Greedy>(talon::OkStatus()); });
+
+  // An inner failure is an ordinary value when explicitly nested.
+  using Inner = talon::StatusOr<int>;
+  talon::StatusOr<Inner> outer(talon::in_place, error);
+  CHECK(outer.ok());
+  CHECK_EQ(outer->status(), error);
+  outer = error;
+  CHECK(!outer.ok());
+  CHECK_EQ(outer.status(), error);
 }
 
 struct Immovable {
@@ -584,6 +620,7 @@ void TestBranchSyntax() {
 
 int main() {
   TestEvaluationAndReturn();
+  TestGreedyValue();
   TestValuesAndLifetime();
   TestTemporaryReferences();
   TestLoopKinds();

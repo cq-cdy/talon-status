@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "talon/status_macros_short.h"
+#include "stress.h"
 #include "test.h"
 
 namespace talon_chain_test {
@@ -164,10 +165,67 @@ Pointer& AssignmentTarget(Context& context, Pointer& value) {
   return value;
 }
 
-talon::StatusOr<Pointer> Leaf(Context& context, int level) {
-  Pointer result(new Value(context));
+enum class Role { kFetch, kTransform, kInspect, kAssemble };
+
+// Finish the temporary-heavy checks before descending. With GCC 12 and
+// ASan their inlined stack slots otherwise accumulate across 65,536 nodes
+// and exceed libasan's 64 MiB exception cleanup limit.
+talon::Status Prepare(Context& context, Role role, int level, int remaining) {
+  if (role == Role::kAssemble) {
+    RETURN_IF_ERROR(EnterResult(context, level));
+    return talon::OkStatus();
+  }
+  RETURN_IF_ERROR(Enter(context, level));
+  if (role == Role::kFetch) {
+    // Audit owns a move-only result which RETURN intentionally discards.
+    switch (level % 3) {
+      case 0:
+        RETURN_IF_ERROR(Audit(context));
+        break;
+      case 1: {
+        const auto validate = [&]() -> talon::Status {
+          RETURN_IF_ERROR(Audit(context));
+          return talon::OkStatus();
+        };
+        RETURN_IF_ERROR(Invoke(validate));
+        break;
+      }
+      default:
+        if (remaining >= 0)
+          RETURN_IF_ERROR(Audit(context));
+        else
+          CHECK(false);
+        break;
+    }
+    CHECK_EQ(context.audits_live, 0);
+  } else if (role == Role::kTransform) {
+    for (int item = 0; item != 4; ++item) {
+      switch (item % 2) {
+        case 0:
+          CONTINUE_IF_ERROR(ItemStatus(context, item));
+          break;
+        default:
+          if (item < 4) CONTINUE_IF_ERROR(ItemStatus(context, item));
+          CHECK(false);
+          break;
+      }
+      ++context.item_successes;
+    }
+  } else {
+    ASSIGN_OR_RETURN((std::pair<int, int> result),
+                     (Metadata<int, int>(context, level, remaining)));
+    CHECK_EQ(result.first + result.second, context.depth);
+  }
+  return talon::OkStatus();
+}
+
+talon::StatusOr<Pointer> Finish(Context& context, int level, Pointer result) {
   RETURN_IF_ERROR(Complete(context, level, *result));
   return result;
+}
+
+talon::StatusOr<Pointer> Leaf(Context& context, int level) {
+  return Finish(context, level, Pointer(new Value(context)));
 }
 
 talon::StatusOr<Pointer> Fetch(Context& context, int remaining, int level);
@@ -180,25 +238,13 @@ class Transformer {
   explicit Transformer(Context& context) : context_(context) {}
   talon::StatusOr<Pointer> operator()(int remaining, int level) const {
     Frame frame(context_);
-    RETURN_IF_ERROR(Enter(context_, level));
-    for (int item = 0; item != 4; ++item) {
-      switch (item % 2) {
-        case 0:
-          CONTINUE_IF_ERROR(ItemStatus(context_, item));
-          break;
-        default:
-          if (item < 4) CONTINUE_IF_ERROR(ItemStatus(context_, item));
-          CHECK(false);
-          break;
-      }
-      ++context_.item_successes;
-    }
+    talon::Status entry = Prepare(context_, Role::kTransform, level, remaining);
+    if (!entry.ok()) return entry;
     if (remaining == 0) return Leaf(context_, level);
     Pointer result;
     RETURN_IF_ERROR((++context_.child_calls,
                      Inspect(context_, remaining - 1, level + 1, &result)));
-    RETURN_IF_ERROR(Complete(context_, level, *result));
-    return result;
+    return Finish(context_, level, std::move(result));
   }
 
  private:
@@ -207,28 +253,8 @@ class Transformer {
 
 talon::StatusOr<Pointer> Fetch(Context& context, int remaining, int level) {
   Frame frame(context);
-  RETURN_IF_ERROR(Enter(context, level));
-  // Audit owns a move-only result which RETURN intentionally discards.
-  switch (level % 3) {
-    case 0:
-      RETURN_IF_ERROR(Audit(context));
-      break;
-    case 1: {
-      const auto validate = [&]() -> talon::Status {
-        RETURN_IF_ERROR(Audit(context));
-        return talon::OkStatus();
-      };
-      RETURN_IF_ERROR(Invoke(validate));
-      break;
-    }
-    default:
-      if (remaining >= 0)
-        RETURN_IF_ERROR(Audit(context));
-      else
-        CHECK(false);
-      break;
-  }
-  CHECK_EQ(context.audits_live, 0);
+  talon::Status entry = Prepare(context, Role::kFetch, level, remaining);
+  if (!entry.ok()) return entry;
   if (remaining == 0) return Leaf(context, level);
   const Transformer transform(context);
   const int status = 11;
@@ -238,17 +264,14 @@ talon::StatusOr<Pointer> Fetch(Context& context, int remaining, int level) {
         return transform(remaining - 1, level + 1);
       })));
   CHECK_EQ(status, 11);
-  RETURN_IF_ERROR(Complete(context, level, *result));
-  return result;
+  return Finish(context, level, std::move(result));
 }
 
 talon::Status Inspect(Context& context, int remaining, int level,
                       Pointer* output) {
   Frame frame(context);
-  RETURN_IF_ERROR(Enter(context, level));
-  ASSIGN_OR_RETURN((std::pair<int, int> result),
-                   (Metadata<int, int>(context, level, remaining)));
-  CHECK_EQ(result.first + result.second, context.depth);
+  talon::Status entry = Prepare(context, Role::kInspect, level, remaining);
+  if (!entry.ok()) return entry;
   if (remaining == 0) {
     ASSIGN_OR_RETURN(Pointer value, Leaf(context, level));
     *output = std::move(value);
@@ -265,7 +288,8 @@ talon::Status Inspect(Context& context, int remaining, int level,
 
 talon::StatusOr<Pointer> Assemble(Context& context, int remaining, int level) {
   Frame frame(context);
-  RETURN_IF_ERROR(EnterResult(context, level));
+  talon::Status entry = Prepare(context, Role::kAssemble, level, remaining);
+  if (!entry.ok()) return entry;
   if (remaining == 0) return Leaf(context, level);
   const auto outer = [&]() -> talon::StatusOr<Pointer> {
     return Invoke([&]() -> talon::StatusOr<Pointer> {
@@ -277,8 +301,7 @@ talon::StatusOr<Pointer> Assemble(Context& context, int remaining, int level) {
     });
   };
   ASSIGN_OR_RETURN(Pointer result, Invoke(outer));
-  RETURN_IF_ERROR(Complete(context, level, *result));
-  return result;
+  return Finish(context, level, std::move(result));
 }
 
 talon::StatusOr<Pointer> Run(Context& context) {
@@ -366,14 +389,15 @@ void CheckCase(int depth, Phase phase, int failing_level) {
 }  // namespace
 }  // namespace talon_chain_test
 
-int main() {
+int main(int argc, char** argv) {
+  const bool stress = talon_test::StressRequested(argc, argv);
   CHECK_EQ(TALON_CHAIN_EXISTING_MACRO(2), 3);
-  // 256 edges are deliberately bounded; available stack space is finite and
-  // these tests do not promise arbitrary recursion depth for user programs.
-  const int depths[] = {0, 1, 2, 3, 4, 31, 256};
+  const int depths[] = {0, 1, 2, 3, 4, 31, 256, 1023, 4095, 16383, 65535};
   for (const int depth : depths) {
+    if (depth > 256 && !stress) break;
     talon_chain_test::CheckCase(depth, talon_chain_test::kSuccess, 0);
     for (int level = 0; level <= depth; ++level) {
+      if (!talon_test::InjectAt(depth, level)) continue;
       talon_chain_test::CheckCase(depth, talon_chain_test::kEntryError, level);
       talon_chain_test::CheckCase(depth, talon_chain_test::kExitError, level);
       talon_chain_test::CheckCase(depth, talon_chain_test::kExitException,
