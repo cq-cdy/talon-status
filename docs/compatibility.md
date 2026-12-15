@@ -43,8 +43,10 @@ C++11 至 C++23 使用同一套随库内联存储。头文件通过 `_MSVC_LANG`
 | Linux Clang 12.0.1 / 本机 libstdc++ | C++11 | 本地编译与运行 |
 | Linux GCC 13.4 / 14.3 / 15.2 | C++11/23 | 本地安装包压测，使用各版本头文件及共享运行库 libstdc++.so.6.0.35 |
 | Linux Clang 18.1.8 / libc++ 18、Clang 20.1.8 / libc++ 20 | C++11/23 | 本地安装包压测，ASan 组合限制见[压测说明](stress.md) |
-| macOS Xcode 16.4 / AppleClang + libc++ | C++11/23 | CI 配置 |
+| macOS 15 / Xcode 16.4 / AppleClang + libc++ | C++11/23 | GitHub Actions 构建 x86_64 与 arm64，在运行器原生架构上执行 CTest |
 | Windows VS2022 / MSVC STL | C++17/23 | CI 配置，CMake 选择可用的标准选项 |
+
+GitHub 托管的 macOS ARM64 运行器可能因容量限制排队超时。推送和合并请求默认使用 `macos-15-intel`，两种架构均构建测试、示例和基准，并用 `lipo` 检查示例的目标架构。原生执行覆盖 x86_64。需要在 Apple Silicon 上执行同一套测试时，在 GitHub Actions 的 **C++ contracts → Run workflow** 中选 `macos_runner=macos-15`。交叉编译成功不代表已在另一架构上运行测试。
 
 Abseil 适配的 CI 配置使用 20250127.1 和 C++17/23。第三方库可能要求更高的语言标准。同版本 Abseil 的 `ABSL_OPTION_USE_STD_STRING_VIEW`、编译模式或标准库配置也可能造成 ABI 差异，应使用匹配的构建配置，并在存在多个安装时指定 `absl_DIR`。
 

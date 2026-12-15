@@ -4,6 +4,14 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Native macOS runner
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
 
 permissions:
   contents: read
@@ -92,7 +100,8 @@ jobs:
       - run: ctest --test-dir build --output-on-failure --parallel 2
 
   macos:
-    runs-on: macos-15
+    # Keep push builds independent of the constrained Apple Silicon pool.
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     strategy:
@@ -102,15 +111,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: xcrun clang++ --version
-      - run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
-          -DCMAKE_BUILD_TYPE=Release
-          -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }}
-          -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON
-          -DTALON_STATUS_BUILD_BENCHMARKS=ON
-          -DTALON_STATUS_STRICT_WARNINGS=ON
-      - run: cmake --build build --parallel 2
-      - run: ctest --test-dir build --output-on-failure --parallel 2
+      - name: Build both macOS architectures
+        run: |
+          for arch in x86_64 arm64; do
+            cmake -S . -B "build-$arch" -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_BUILD_TYPE=Release \
+              -DTALON_STATUS_CXX_STANDARD=${{ matrix.standard }} \
+              -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON \
+              -DTALON_STATUS_BUILD_BENCHMARKS=ON -DTALON_STATUS_STRICT_WARNINGS=ON
+            cmake --build "build-$arch" --parallel 2
+            xcrun lipo "build-$arch/talon_status_example" -verify_arch "$arch"
+          done
+      - name: Run the native macOS test suite
+        run: ctest --test-dir "build-$(uname -m)" --output-on-failure --parallel 2
 
   windows:
     runs-on: windows-2022
