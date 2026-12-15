@@ -1,12 +1,32 @@
 # 构建选项与兼容范围
 
-代码要求 C++11 及异常。下表区分本地实际验证与 CI 维护目标；CI 配置本身不代表对应平台已经运行成功。
+代码要求 C++11 或更高版本，异常可开可关。下表区分本地实际验证与 CI 维护目标；CI 配置本身不代表对应平台已经运行成功。
 
 ## 接入与升级
 
 C++11 至 C++23 使用同一套随库内联存储。头文件通过 `_MSVC_LANG` 或 `__cplusplus` 判断语言模式。核心目标 `talon::status` 要求至少 C++11，只对 MSVC 的 C++ 编译传递 `/Zc:preprocessor`。宿主自行选择语言标准。直接使用头文件无需 CMake，使用宏的 MSVC 用户需自行开启合规预处理器。
 
-从双实现版本升级时：
+### 宿主关闭异常
+
+核心目标不设置 `-fexceptions`、`-fno-exceptions` 或 `/EH`，也不修改标准库的异常设置。项目已有编译策略时无需再做配置。GCC/Clang 示例可直接加 `-fno-exceptions`。MSVC 在关闭编译器展开的同时，应使用与之匹配的标准库设置。项目对独立无异常测试目标使用 `/EHs-c-` 和 `_HAS_EXCEPTIONS=0`，不会传播给应用。
+
+异常模式取自编译器及标准库配置。不要手动覆盖内部探测宏。由于部分内联函数会按异常模式选择实现，同一程序中使用这些头文件的翻译单元必须统一设置，避免违反 C++ 单一定义规则。Abseil 等可选依赖也应使用匹配的配置。只关闭异常不要求关闭 RTTI。
+
+以下命令用于从零验证一个无异常构建，包括测试、示例、基准和嵌套消费工程。
+
+```sh
+cmake -S . -B build-noexcept -DCMAKE_CXX_COMPILER=g++-12 \
+  -DCMAKE_CXX_FLAGS="-fno-exceptions -fno-rtti" -DCMAKE_BUILD_TYPE=Release \
+  -DTALON_STATUS_CXX_STANDARD=11 -DTALON_STATUS_BUILD_TESTS=ON \
+  -DTALON_STATUS_BUILD_EXAMPLES=ON -DTALON_STATUS_BUILD_BENCHMARKS=ON \
+  -DTALON_STATUS_STRICT_WARNINGS=ON
+cmake --build build-noexcept --parallel 4
+ctest --test-dir build-noexcept --output-on-failure --parallel 4
+```
+
+普通测试构建也会独立编译一个无异常消费程序，验证正常返回、格式化失败和六个独立进程中的误用终止。全局关闭异常时，专门注入 throw 的测试仅在对应的开启异常配置运行。正常路径、状态切换、错误传播、并发、容器和消费工程仍然运行。错误访问的行为见[接口契约](contracts.md)。
+
+### 从双实现版本升级
 
 1. 删除旧的 `TALON_STATUS_BACKEND` 配置和预处理定义，移除对 `TALON_STATUS_HAS_STD_EXPECTED`、`TALON_STATUS_USE_STD_EXPECTED` 的条件判断。新版不提供这些开关，也不会自动把消费项目提升到 C++23。
 2. 用干净的安装前缀和构建目录重新生成包、预编译头、静态库、动态库、插件与应用。即使源码接口相同，旧头与新头生成的结果对象也不能跨模块混用。大量存放结果对象时请检查[对象尺寸](performance.md)。
@@ -43,10 +63,10 @@ C++11 至 C++23 使用同一套随库内联存储。头文件通过 `_MSVC_LANG`
 | Linux Clang 12.0.1 / 本机 libstdc++ | C++11 | 本地编译与运行 |
 | Linux GCC 13.4 / 14.3 / 15.2 | C++11/23 | 本地安装包压测，使用各版本头文件及共享运行库 libstdc++.so.6.0.35 |
 | Linux Clang 18.1.8 / libc++ 18、Clang 20.1.8 / libc++ 20 | C++11/23 | 本地安装包压测，ASan 组合限制见[压测说明](stress.md) |
-| macOS 15 / Xcode 16.4 / AppleClang + libc++ | C++11/23 | GitHub Actions 构建 x86_64 与 arm64，在运行器原生架构上执行 CTest |
+| macOS Intel 与 Apple Silicon / AppleClang + libc++ | C++11/23 | GitHub Actions 构建 x86_64 与 arm64，在运行器原生架构上执行 CTest |
 | Windows VS2022 / MSVC STL | C++17/23 | CI 配置，CMake 选择可用的标准选项 |
 
-GitHub 托管的 macOS ARM64 运行器可能因容量限制排队超时。推送和合并请求默认使用 `macos-15-intel`，两种架构均构建测试、示例和基准，并用 `lipo` 检查示例的目标架构。原生执行覆盖 x86_64。需要在 Apple Silicon 上执行同一套测试时，在 GitHub Actions 的 **C++ contracts → Run workflow** 中选 `macos_runner=macos-15`。交叉编译成功不代表已在另一架构上运行测试。
+GitHub Actions 在 Intel 运行器上构建两种架构并执行原生 x86_64 测试。独立的 `macos-arm64` 任务确认主机为 Apple Silicon，检查二进制架构，再在同一运行器上依次执行 C++11 与 C++23 原生测试。默认使用 `macos-26`，手动触发时可通过 `macos_arm64_runner` 选择 `macos-15`。交叉编译或未获得运行器的任务不算原生测试通过。
 
 Abseil 适配的 CI 配置使用 20250127.1 和 C++17/23。第三方库可能要求更高的语言标准。同版本 Abseil 的 `ABSL_OPTION_USE_STD_STRING_VIEW`、编译模式或标准库配置也可能造成 ABI 差异，应使用匹配的构建配置，并在存在多个安装时指定 `absl_DIR`。
 
