@@ -10,4 +10,4 @@ if [[ ! -s "$sources" ]]; then
 fi
 options=(-o "Dir::Etc::SourceList=$sources" -o "Dir::Etc::SourceParts=-")
 sudo apt-get "${options[@]}" update
-sudo apt-get "${options[@]}" install -y "$@"
+sudo apt-get "${options[@]}" install -y -- "$@"

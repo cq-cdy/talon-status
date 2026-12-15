@@ -109,7 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash .github/scripts/install-ubuntu.sh clang-18 libc++-18-dev libc++abi-18-dev ninja-build
-          clang++-18 --version
+      - run: clang++-18 --version
       - run: >-
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-18
           -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_BUILD_TYPE=Debug
