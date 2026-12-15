@@ -103,27 +103,7 @@ abseil:
     - cmake --build build --parallel 2
     - ctest --test-dir build --output-on-failure --parallel 2
 
-# These two jobs require project-owned shell runners. They stay unscheduled
-# until the owner enables the matching CI variable and supplies the runner tag.
-# Creating this file is not evidence that either platform has passed.
-macos:
-  stage: test
-  tags: [talon-macos]
-  rules:
-    - if: '$TALON_ENABLE_MACOS_RUNNER == "1"'
-  variables:
-    DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-  script:
-    - xcrun clang++ --version
-    - >-
-      cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
-      -DTALON_STATUS_CXX_STANDARD=23
-      -DTALON_STATUS_BUILD_TESTS=ON -DTALON_STATUS_BUILD_EXAMPLES=ON
-      -DTALON_STATUS_BUILD_BENCHMARKS=ON
-      -DTALON_STATUS_STRICT_WARNINGS=ON
-    - cmake --build build --parallel 2
-    - ctest --test-dir build --output-on-failure --parallel 2
-
+# Requires the project-owned Windows shell runner and its opt-in variable.
 windows:
   stage: test
   tags: [talon-windows]

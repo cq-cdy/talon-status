@@ -72,10 +72,10 @@ ctest --test-dir build-noexcept --output-on-failure --parallel 4
 | Linux Clang 12.0.1 / 本机 libstdc++ | C++11 | 本地编译与运行 |
 | Linux GCC 13.4 / 14.3 / 15.2 | C++11/23 | 本地安装包压测，使用各版本头文件及共享运行库 libstdc++.so.6.0.35 |
 | Linux Clang 18.1.8 / libc++ 18、Clang 20.1.8 / libc++ 20 | C++11/23 | 本地安装包压测，ASan 组合限制见[压测说明](stress.md) |
-| macOS Intel 与 Apple Silicon / AppleClang + libc++ | C++11/23 | GitHub Actions 构建 x86_64 与 arm64，在运行器原生架构上执行 CTest |
+| macOS Intel 与 Apple Silicon / AppleClang + libc++ | C++11/23 | v0.1.1 已在两种架构上验证，后续 CI 不再运行 macOS 任务 |
 | Windows VS2022 / MSVC STL | C++17/23 | CI 配置，CMake 选择可用的标准选项 |
 
-GitHub Actions 在 Intel 运行器上构建两种架构并执行原生 x86_64 测试。C++23 任务还以 `CMAKE_OSX_ARCHITECTURES=arm64;x86_64` 配置嵌套消费工程，通过 `lipo` 核对同一个二进制同时包含两种架构。独立的 `macos-arm64` 任务确认主机为 Apple Silicon，检查二进制架构，再在同一运行器上依次执行 C++11 与 C++23 原生测试。默认使用 `macos-26`，手动触发时可通过 `macos_arm64_runner` 选择 `macos-15`。交叉编译或未获得运行器的任务不算原生测试通过。
+GitHub Actions 和 GitLab CI 只调度 Linux 与 Windows 任务。macOS 仍可本地构建和运行 CTest。需要核对历史版本时，可查阅 [v0.1.1 的发布前验证](https://github.com/cq-cdy/talon-status/actions/runs/49591978769)和[额外的 Apple Silicon 验证](https://github.com/cq-cdy/talon-status/actions/runs/49592790509)。
 
 Abseil 适配的 CI 配置使用 20250127.1 和 C++17/23。第三方库可能要求更高的语言标准。同版本 Abseil 的 `ABSL_OPTION_USE_STD_STRING_VIEW`、编译模式或标准库配置也可能造成 ABI 差异，应使用匹配的构建配置，并在存在多个安装时指定 `absl_DIR`。
 
@@ -122,4 +122,4 @@ gcovr --gcov-executable gcov-12 --root . --filter include/talon/ \
   --exclude-unreachable-branches --print-summary --html-details coverage.html
 ```
 
-CI 默认核心构建禁用 Abseil 查找；适配 job 显式下载固定的真实版本到独立目录。GitLab macOS/Windows job 需要带指定 tag 的自有 runner，并通过 `TALON_ENABLE_MACOS_RUNNER=1` / `TALON_ENABLE_WINDOWS_RUNNER=1` 启用，不能把未调度作通过。跨平台共享的库配置、CI runner 可用性和未来编译器升级仍需维护者验证。
+CI 默认核心构建禁用 Abseil 查找。适配任务显式下载固定的真实版本到独立目录。GitLab 的 Windows 任务需要带 `talon-windows` 标签的自有运行器，并通过 `TALON_ENABLE_WINDOWS_RUNNER=1` 启用。跨平台共享的库配置、CI runner 可用性和未来编译器升级仍需维护者验证。
