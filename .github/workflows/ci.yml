@@ -34,8 +34,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install selected compiler
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ matrix.compiler }} ninja-build
+          bash .github/scripts/install-ubuntu.sh ${{ matrix.compiler }} ninja-build
           ${{ matrix.compiler }} --version
           cmake --version
       - name: Configure
@@ -109,9 +108,7 @@ jobs:
         standard: [11, 23]
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-18 libc++-18-dev libc++abi-18-dev ninja-build
+      - run: bash .github/scripts/install-ubuntu.sh clang-18 libc++-18-dev libc++abi-18-dev ninja-build
           clang++-18 --version
       - run: >-
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-18
@@ -184,18 +181,17 @@ jobs:
           done
 
   no-exceptions:
+    name: no-exceptions (${{ matrix.compiler }}, ${{ matrix.standard }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {compiler: g++-14, standard: 11}
-          - {compiler: clang++-18, standard: 23}
+          - {compiler: g++-14, package: g++-14, standard: 11}
+          - {compiler: clang++-18, package: clang-18, standard: 23}
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ matrix.compiler }} ninja-build
+      - run: bash .github/scripts/install-ubuntu.sh ${{ matrix.package }} ninja-build
       - name: Verify a project built with -fno-exceptions and -fno-rtti
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} \
@@ -254,9 +250,7 @@ jobs:
           - {compiler: g++-14, uar: 0}
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-18 g++-14 ninja-build
+      - run: bash .github/scripts/install-ubuntu.sh clang-18 g++-14 ninja-build
       - run: >-
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
           -DCMAKE_BUILD_TYPE=Debug -DTALON_STATUS_CXX_STANDARD=23
@@ -271,9 +265,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-12 gcovr ninja-build
+      - run: bash .github/scripts/install-ubuntu.sh g++-12 gcovr ninja-build
       - run: >-
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++-12
           -DCMAKE_BUILD_TYPE=Debug -DTALON_STATUS_CXX_STANDARD=11
@@ -298,9 +290,7 @@ jobs:
         standard: [17, 23]
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-12 ninja-build
+      - run: bash .github/scripts/install-ubuntu.sh g++-12 ninja-build
       - name: Build real Abseil 20250127.1 explicitly
         run: |
           git clone --depth 1 --branch 20250127.1 https://github.com/abseil/abseil-cpp.git external/abseil-cpp
